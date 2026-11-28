@@ -28,7 +28,7 @@ Requires Node.js 22+ and npm.
 ```powershell
 npm ci
 npm run dev:full
-```
+```n
 
 Open the Vite URL printed in the terminal (normally `http://localhost:5173`). The Express API listens on port 3001. API storage defaults to `./data`; set `DATA_DIR` or `PORT` to change it.
 
