@@ -1,0 +1,47 @@
+.card-copy h3 {
+  top: var(--full-name-vertical-offset, 0px);
+  text-shadow: var(--full-name-text-shadow, none);
+  -webkit-text-stroke: var(--full-name-outline-width, 0px) var(--full-name-outline-color, transparent);
+  background-color: var(--full-name-highlight-color, transparent);
+  padding: var(--full-name-highlight-padding, 0px);
+}
+
+.card-copy .card-position {
+  top: var(--position-vertical-offset, 0px);
+  text-shadow: var(--position-text-shadow, none);
+  -webkit-text-stroke: var(--position-outline-width, 0px) var(--position-outline-color, transparent);
+  background-color: var(--position-highlight-color, transparent);
+  padding: var(--position-highlight-padding, 0px);
+}
+
+.card-meta>div:first-child>span {
+  top: var(--employee-id-vertical-offset, 0px);
+  text-shadow: var(--employee-id-text-shadow, none);
+  -webkit-text-stroke: var(--employee-id-outline-width, 0px) var(--employee-id-outline-color, transparent);
+  background-color: var(--employee-id-highlight-color, transparent);
+  padding: var(--employee-id-highlight-padding, 0px);
+}
+
+.card-meta>div:last-child>span {
+  top: var(--phone-number-vertical-offset, 0px);
+  text-shadow: var(--phone-number-text-shadow, none);
+  -webkit-text-stroke: var(--phone-number-outline-width, 0px) var(--phone-number-outline-color, transparent);
+  background-color: var(--phone-number-highlight-color, transparent);
+  padding: var(--phone-number-highlight-padding, 0px);
+}
+
+.typography-font-upload input {
+  width: 100%;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.typography-advanced-controls input[type=color] {
+  width: 100%;
+  height: 27px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--surface);
+}
