@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, CSSProperties, DragEvent } from 'react'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
-import { Activity, ArrowDownToLine, ArrowLeftRight, BadgeCheck, Bell, BriefcaseBusiness, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, CloudUpload, Copy, FileArchive, FileImage, FilePlus2, FileText, FolderOpen, Grid2X2, History, ImagePlus, LayoutDashboard, Link2, Moon, MoreHorizontal, Phone, Plus, RotateCcw, Save, Search, Settings, ShieldCheck, Sun, Trash2, Upload, UserRound, Users, X, ZoomIn, ZoomOut } from 'lucide-react'
+import { Activity, ArrowDownToLine, ArrowLeftRight, BadgeCheck, Bell, BriefcaseBusiness, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, CloudUpload, Copy, FileArchive, FileImage, FilePlus2, FileText, FolderOpen, Grid2X2, History, ImagePlus, LayoutDashboard, Link2, Moon, MoreHorizontal, Phone, Plus, RotateCcw, Save, Search, Settings, ShieldCheck, Sparkles, Sun, Trash2, Upload, UserRound, Users, X, ZoomIn, ZoomOut } from 'lucide-react'
 import './ai-preview.css'
 
 type Field = 'FULL_NAME' | 'POSITION' | 'EMPLOYEE_ID' | 'PHONE_NUMBER'
 type Employee = { PHOTO: string; FULL_NAME: string; POSITION: string; EMPLOYEE_ID: string; PHONE_NUMBER: string }
-type TextStyle = { fontFamily: string; fontSize: number; bold: boolean; italic: boolean; color: string; align: 'left' | 'center' | 'right' }
-type CardStyleVariables = CSSProperties & Partial<Record<'--full-name-font-family' | '--full-name-font-size' | '--full-name-font-weight' | '--full-name-font-style' | '--full-name-color' | '--full-name-align' | '--position-font-family' | '--position-font-size' | '--position-font-weight' | '--position-font-style' | '--position-color' | '--position-align' | '--employee-id-font-family' | '--employee-id-font-size' | '--employee-id-font-weight' | '--employee-id-font-style' | '--employee-id-color' | '--employee-id-align' | '--phone-number-font-family' | '--phone-number-font-size' | '--phone-number-font-weight' | '--phone-number-font-style' | '--phone-number-color' | '--phone-number-align', string>>
+type PhotoAdjustments = { brightness: number; contrast: number; saturation: number }
+type TextStyle = { fontFamily: string; fontSize: number; fontWeight: number; opacity: number; bold: boolean; italic: boolean; color: string; align: 'left' | 'center' | 'right'; letterSpacing: number; lineHeight: number; textTransform: 'none' | 'uppercase' | 'lowercase' | 'capitalize'; underline: boolean }
+type CardStyleVariables = CSSProperties & Partial<Record<`--${string}`, string>>
 type TemplateObject = { id: string; label: string; value: string; type: string; page?: number; textStyle?: Partial<TextStyle>; bounds?: { x: number; y: number; width: number; height: number; fontSize: number; fontFamily: string; bold: boolean; italic: boolean; fill: string; background: string; centered: boolean } }
 type Template = { name: string; source: string; kind: string; width: number; height: number; preview?: string; pages?: string[]; pdfDocument?: PDFDocumentProxy; pdfLoadingTask?: PDFDocumentLoadingTask; photoFrame?: { x: number; y: number; width: number; height: number; page: number }; objects: TemplateObject[] }
 const fields: { key: Field; label: string; icon: typeof UserRound }[] = [
@@ -31,17 +32,41 @@ function formatEmployeeField(key: Field, value: string) {
   return key === 'FULL_NAME' || key === 'POSITION' ? formatVietnameseUppercase(value) : value
 }
 
-const defaultTextStyles: Record<Field, TextStyle> = {
-  FULL_NAME: { fontFamily: 'Manrope, sans-serif', fontSize: 24, bold: true, italic: false, color: '#1f3935', align: 'left' },
-  POSITION: { fontFamily: 'DM Sans, sans-serif', fontSize: 13, bold: false, italic: false, color: '#63716a', align: 'left' },
-  EMPLOYEE_ID: { fontFamily: 'DM Mono, monospace', fontSize: 11, bold: false, italic: false, color: '#1f3935', align: 'left' },
-  PHONE_NUMBER: { fontFamily: 'DM Mono, monospace', fontSize: 11, bold: false, italic: false, color: '#1f3935', align: 'left' },
+function formatTextWithStyle(value: string, style: Pick<TextStyle, 'textTransform'>) {
+  if (style.textTransform === 'uppercase') return value.toLocaleUpperCase('vi-VN')
+  if (style.textTransform === 'lowercase') return value.toLocaleLowerCase('vi-VN')
+  if (style.textTransform === 'capitalize') return value.replace(/\b\p{L}[\p{L}\p{M}]*/gu, (word) => word.charAt(0).toLocaleUpperCase('vi-VN') + word.slice(1).toLocaleLowerCase('vi-VN'))
+  return value
 }
-const fontChoices = ['Arial, sans-serif', 'Manrope, sans-serif', 'DM Sans, sans-serif', 'DM Mono, monospace', 'Georgia, serif', 'Times New Roman, serif', 'Verdana, sans-serif', 'Courier New, monospace']
+
+const defaultTextStyles: Record<Field, TextStyle> = {
+  FULL_NAME: { fontFamily: 'Manrope, sans-serif', fontSize: 24, fontWeight: 700, opacity: 100, bold: true, italic: false, color: '#1f3935', align: 'left', letterSpacing: 0, lineHeight: 1.2, textTransform: 'uppercase', underline: false },
+  POSITION: { fontFamily: 'DM Sans, sans-serif', fontSize: 13, fontWeight: 400, opacity: 100, bold: false, italic: false, color: '#63716a', align: 'left', letterSpacing: 0, lineHeight: 1.25, textTransform: 'uppercase', underline: false },
+  EMPLOYEE_ID: { fontFamily: 'DM Mono, monospace', fontSize: 11, fontWeight: 400, opacity: 100, bold: false, italic: false, color: '#1f3935', align: 'left', letterSpacing: 0, lineHeight: 1.2, textTransform: 'none', underline: false },
+  PHONE_NUMBER: { fontFamily: 'DM Mono, monospace', fontSize: 11, fontWeight: 400, opacity: 100, bold: false, italic: false, color: '#1f3935', align: 'left', letterSpacing: 0, lineHeight: 1.2, textTransform: 'none', underline: false },
+}
+const fontChoices = [
+  'Arial, sans-serif', 'Manrope, sans-serif', 'DM Sans, sans-serif', 'DM Mono, monospace',
+  'Poppins, sans-serif', 'Montserrat, sans-serif', 'Roboto, sans-serif', 'Noto Sans, sans-serif',
+  'Oswald, sans-serif', 'Bebas Neue, sans-serif', 'Georgia, serif', 'Playfair Display, serif',
+  'Times New Roman, serif', 'Verdana, sans-serif', 'Courier New, monospace', 'Caveat, cursive',
+]
+
+const defaultPhotoAdjustments: PhotoAdjustments = { brightness: 100, contrast: 100, saturation: 100 }
+const maxExportPixels = 24_000_000
+const sourcePhotoFrameSize = 200
+
+function createPhotoFilterMarkup(adjustments: PhotoAdjustments) {
+  const brightness = adjustments.brightness / 100
+  const contrast = adjustments.contrast / 100
+  const slope = brightness * contrast
+  const intercept = brightness * (0.5 - contrast * 0.5)
+  return `<filter id="photo-adjustments" color-interpolation-filters="sRGB"><feComponentTransfer><feFuncR type="linear" slope="${slope}" intercept="${intercept}"/><feFuncG type="linear" slope="${slope}" intercept="${intercept}"/><feFuncB type="linear" slope="${slope}" intercept="${intercept}"/></feComponentTransfer><feColorMatrix type="saturate" values="${adjustments.saturation / 100}"/></filter>`
+}
 
 function resolveTextStyle(key: Field, object?: TemplateObject, overrides?: Record<string, Partial<TextStyle>>, overrideKey: string = key): TextStyle {
   const source = object?.bounds
-    ? { fontFamily: object.bounds.fontFamily, fontSize: object.bounds.fontSize, bold: object.bounds.bold, italic: object.bounds.italic, color: object.bounds.fill, align: object.bounds.centered ? 'center' as const : 'left' as const }
+    ? { fontFamily: object.bounds.fontFamily, fontSize: object.bounds.fontSize, fontWeight: object.bounds.bold ? 700 : 400, opacity: 100, bold: object.bounds.bold, italic: object.bounds.italic, color: object.bounds.fill, align: object.bounds.centered ? 'center' as const : 'left' as const }
     : object?.textStyle
   return { ...defaultTextStyles[key], ...source, ...overrides?.[overrideKey] }
 }
@@ -79,6 +104,9 @@ function parseTemplate(source: string, name: string): Template {
       return ''
     }
     const fontSize = Number.parseFloat(readStyle('font-size'))
+    const rawFontWeight = readStyle('font-weight')
+    const parsedFontWeight = Number.parseInt(rawFontWeight, 10)
+    const fontWeight = Number.isFinite(parsedFontWeight) ? Math.min(900, Math.max(100, parsedFontWeight)) : /bold|bolder/i.test(rawFontWeight) ? 700 : 400
     const anchor = readStyle('text-anchor')
     return {
       id: node.id,
@@ -88,7 +116,7 @@ function parseTemplate(source: string, name: string): Template {
       textStyle: {
         ...(readStyle('font-family') ? { fontFamily: readStyle('font-family').split(',')[0].trim().replace(/^['"]|['"]$/g, '') } : {}),
         ...(Number.isFinite(fontSize) ? { fontSize } : {}),
-        ...(readStyle('font-weight') ? { bold: /bold|[6-9]00/i.test(readStyle('font-weight')) } : {}),
+        ...(rawFontWeight ? { fontWeight, bold: fontWeight >= 600 } : {}),
         ...(readStyle('font-style') ? { italic: /italic|oblique/i.test(readStyle('font-style')) } : {}),
         ...(readStyle('fill') ? { color: readStyle('fill') } : {}),
         ...(anchor ? { align: anchor === 'middle' ? 'center' as const : anchor === 'end' ? 'right' as const : 'left' as const } : {}),
@@ -261,7 +289,10 @@ async function analyzePdfCompatible(data: ArrayBuffer) {
 
 async function renderPdfPage(pdfDocument: PDFDocumentProxy, pageNumber: number, scale: number, overlays: LiveTextOverlay[]) {
   const page = await pdfDocument.getPage(pageNumber)
-  const viewport = page.getViewport({ scale })
+  const requestedViewport = page.getViewport({ scale })
+  const safeScale = Math.min(1, Math.sqrt(maxExportPixels / (requestedViewport.width * requestedViewport.height)), 32767 / requestedViewport.width, 32767 / requestedViewport.height)
+  const wasCapped = safeScale < 1
+  const viewport = wasCapped ? page.getViewport({ scale: scale * safeScale }) : requestedViewport
   const canvas = window.document.createElement('canvas')
   canvas.width = Math.ceil(viewport.width)
   canvas.height = Math.ceil(viewport.height)
@@ -283,11 +314,14 @@ async function renderPdfPage(pdfDocument: PDFDocumentProxy, pageNumber: number, 
     context.save()
     context.fillStyle = overlay.background
     context.fillRect(left, top, width, height)
-    context.font = `${overlay.italic ? 'italic ' : ''}${overlay.bold ? '700' : '400'} ${overlay.fontSize * viewport.scale}px ${fontFamily}`
+    context.font = `${overlay.italic ? 'italic ' : ''}${overlay.fontWeight} ${overlay.fontSize * viewport.scale}px ${fontFamily}`
+    if ('letterSpacing' in context) context.letterSpacing = `${overlay.letterSpacing * viewport.scale}px`
     context.fillStyle = overlay.fill
+    context.globalAlpha = overlay.opacity / 100
     context.textAlign = overlay.align
     context.textBaseline = 'alphabetic'
-    context.fillText(text, overlay.align === 'center' ? left + width / 2 : overlay.align === 'right' ? left + width - 1 : left + 1, (overlay.baseline) * viewport.scale)
+    const renderedText = formatTextWithStyle(text, overlay)
+    context.fillText(renderedText, overlay.align === 'center' ? left + width / 2 : overlay.align === 'right' ? left + width - 1 : left + 1, (overlay.baseline) * viewport.scale)
     context.restore()
   })
   return {
@@ -296,6 +330,7 @@ async function renderPdfPage(pdfDocument: PDFDocumentProxy, pageNumber: number, 
     heightPt: page.view[3] - page.view[1],
     widthPx: canvas.width,
     heightPx: canvas.height,
+    wasCapped,
   }
 }
 
@@ -326,10 +361,10 @@ function mapPdfFields(objects: Template['objects'], employee: Employee): Record<
   }
 }
 
-type LiveTextOverlay = { key: string; employeeField?: Field; value: string; x: number; y: number; width: number; height: number; baseline: number; fontSize: number; fontFamily: string; align: TextStyle['align']; fill: string; background: string; bold: boolean; italic: boolean }
+type LiveTextOverlay = { key: string; employeeField?: Field; value: string; x: number; y: number; width: number; height: number; baseline: number; fontSize: number; fontFamily: string; fontWeight: number; opacity: number; align: TextStyle['align']; fill: string; background: string; italic: boolean; letterSpacing: number; textTransform: TextStyle['textTransform']; underline: boolean }
 type TemplateTextEdit = { source: string; value: string; textStyle?: TextStyle }
 
-function createLiveOverlayMarkup(template: Template, employee: Employee, overlays: LiveTextOverlay[], photoZoom: number, photoOffset: { x: number; y: number }, page: number) {
+function createLiveOverlayMarkup(template: Template, employee: Employee, overlays: LiveTextOverlay[], photoZoom: number, photoOffset: { x: number; y: number }, photoAdjustments: PhotoAdjustments, page: number) {
   const photoFrame = template.photoFrame?.page === page ? template.photoFrame : undefined
   let photoMarkup = ''
   if (photoFrame && employee.PHOTO && /^data:image\/(png|jpeg);base64,/i.test(employee.PHOTO)) {
@@ -338,10 +373,13 @@ function createLiveOverlayMarkup(template: Template, employee: Employee, overlay
     const centerY = y + height / 2
     const radius = Math.min(width, height) * 0.47
     const escapedPhoto = employee.PHOTO.replace(/&/g, '&amp;').replace(/"/g, '&quot;')
-    photoMarkup = `<defs><clipPath id="employee-photo-clip"><circle cx="${centerX}" cy="${centerY}" r="${radius}"/></clipPath></defs><circle cx="${centerX}" cy="${centerY}" r="${Math.min(width, height) / 2}" fill="#fff"/><image href="${escapedPhoto}" x="${x}" y="${y}" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice" clip-path="url(#employee-photo-clip)" transform="translate(${centerX + photoOffset.x} ${centerY + photoOffset.y}) scale(${photoZoom}) translate(${-centerX} ${-centerY})"/>`
+    photoMarkup = `<defs><clipPath id="employee-photo-clip"><circle cx="${centerX}" cy="${centerY}" r="${radius}"/></clipPath>${createPhotoFilterMarkup(photoAdjustments)}</defs><circle cx="${centerX}" cy="${centerY}" r="${Math.min(width, height) / 2}" fill="#fff"/><image href="${escapedPhoto}" x="${x}" y="${y}" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice" clip-path="url(#employee-photo-clip)" filter="url(#photo-adjustments)" transform="translate(${centerX + photoOffset.x} ${centerY + photoOffset.y}) scale(${photoZoom}) translate(${-centerX} ${-centerY})"/>`
   }
   const escapeXml = (value: string) => value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character] || character)
-  const textMarkup = overlays.map((overlay) => `<g><rect x="${overlay.x}" y="${overlay.y}" width="${overlay.width}" height="${overlay.height}" fill="${overlay.background}"/><text x="${overlay.align === 'center' ? overlay.x + overlay.width / 2 : overlay.align === 'right' ? overlay.x + overlay.width - 1 : overlay.x + 1}" y="${overlay.baseline}" text-anchor="${overlay.align === 'center' ? 'middle' : overlay.align === 'right' ? 'end' : 'start'}" dominant-baseline="alphabetic" font-family="${escapeXml(overlay.fontFamily)}" font-size="${overlay.fontSize}" font-weight="${overlay.bold ? 700 : 400}" font-style="${overlay.italic ? 'italic' : 'normal'}" fill="${overlay.fill}">${escapeXml(overlay.employeeField ? formatEmployeeField(overlay.employeeField, overlay.value) : overlay.value)}</text></g>`).join('')
+  const textMarkup = overlays.map((overlay) => {
+    const text = overlay.employeeField ? formatEmployeeField(overlay.employeeField, overlay.value) : overlay.value
+    return `<g><rect x="${overlay.x}" y="${overlay.y}" width="${overlay.width}" height="${overlay.height}" fill="${overlay.background}"/><text x="${overlay.align === 'center' ? overlay.x + overlay.width / 2 : overlay.align === 'right' ? overlay.x + overlay.width - 1 : overlay.x + 1}" y="${overlay.baseline}" text-anchor="${overlay.align === 'center' ? 'middle' : overlay.align === 'right' ? 'end' : 'start'}" dominant-baseline="alphabetic" font-family="${escapeXml(overlay.fontFamily)}" font-size="${overlay.fontSize}" font-weight="${overlay.fontWeight}" font-style="${overlay.italic ? 'italic' : 'normal'}" letter-spacing="${overlay.letterSpacing}" text-decoration="${overlay.underline ? 'underline' : 'none'}" fill="${overlay.fill}" fill-opacity="${overlay.opacity / 100}">${escapeXml(formatTextWithStyle(text, overlay))}</text></g>`
+  }).join('')
   return `${photoMarkup}${textMarkup}`
 }
 
@@ -352,16 +390,20 @@ function applyTemplate(template: Template, employee: Employee, mapping: Record<F
     if (!target) return
     const node = doc.getElementById(target)
     if (node) {
-      node.textContent = formatEmployeeField(key, employee[key])
+      const object = template.objects.find((item) => item.id === target)
+      const baseStyle = resolveTextStyle(key, object, textStyleOverrides)
+      node.textContent = formatTextWithStyle(formatEmployeeField(key, employee[key]), baseStyle)
       if (textStyleOverrides[key]) {
-        const object = template.objects.find((item) => item.id === target)
         const style = resolveTextStyle(key, object, textStyleOverrides)
         node.setAttribute('font-family', style.fontFamily)
         node.setAttribute('font-size', String(style.fontSize))
-        node.setAttribute('font-weight', style.bold ? '700' : '400')
+        node.setAttribute('font-weight', String(style.fontWeight))
         node.setAttribute('font-style', style.italic ? 'italic' : 'normal')
         node.setAttribute('fill', style.color)
+        node.setAttribute('fill-opacity', String(style.opacity / 100))
         node.setAttribute('text-anchor', style.align === 'center' ? 'middle' : style.align === 'right' ? 'end' : 'start')
+        node.setAttribute('letter-spacing', String(style.letterSpacing))
+        node.setAttribute('text-decoration', style.underline ? 'underline' : 'none')
       }
     }
   })
@@ -384,8 +426,19 @@ function TypographyEditor({ fieldLabel, style, onChange, onReset }: { fieldLabel
         <label>Size<input aria-label={`${fieldLabel} font size`} type="number" min="1" max="300" value={style.fontSize} onChange={(event) => { const size = Number(event.target.value); if (Number.isFinite(size) && size >= 1 && size <= 300) onChange({ fontSize: size }) }} /></label>
         <label>Color<input aria-label={`${fieldLabel} font color`} type="color" value={/^#[0-9a-f]{6}$/i.test(style.color) ? style.color : '#27342f'} onChange={(event) => onChange({ color: event.target.value })} /></label>
         <label>Align<select aria-label={`${fieldLabel} alignment`} value={style.align} onChange={(event) => { const align = event.target.value; if (align === 'left' || align === 'center' || align === 'right') onChange({ align }) }}><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></label>
-        <label className="typography-toggle"><input type="checkbox" checked={style.bold} onChange={(event) => onChange({ bold: event.target.checked })} /> Bold</label>
+        <label>Letter spacing<input aria-label={`${fieldLabel} letter spacing`} type="number" min="-10" max="30" step="0.1" value={style.letterSpacing} onChange={(event) => onChange({ letterSpacing: Number(event.target.value) })} /></label>
+        <label>Line height<input aria-label={`${fieldLabel} line height`} type="number" min="0.7" max="3" step="0.05" value={style.lineHeight} onChange={(event) => onChange({ lineHeight: Number(event.target.value) })} /></label>
+        <label>Text case<select aria-label={`${fieldLabel} text case`} value={style.textTransform} onChange={(event) => { const textTransform = event.target.value; if (textTransform === 'none' || textTransform === 'uppercase' || textTransform === 'lowercase' || textTransform === 'capitalize') onChange({ textTransform }) }}><option value="none">As entered</option><option value="uppercase">UPPERCASE</option><option value="lowercase">lowercase</option><option value="capitalize">Title Case</option></select></label>
+        <label className="typography-toggle"><input type="checkbox" checked={style.bold} onChange={(event) => onChange({ bold: event.target.checked, fontWeight: event.target.checked ? 700 : 400 })} /> Bold</label>
         <label className="typography-toggle"><input type="checkbox" checked={style.italic} onChange={(event) => onChange({ italic: event.target.checked })} /> Italic</label>
+        <label className="typography-toggle"><input type="checkbox" checked={style.underline} onChange={(event) => onChange({ underline: event.target.checked })} /> Underline</label>
+        <details className="typography-advanced">
+          <summary>Advanced options</summary>
+          <div className="typography-advanced-controls">
+            <label>Font weight<select aria-label={`${fieldLabel} font weight`} value={style.fontWeight} onChange={(event) => { const fontWeight = Number(event.target.value); if (fontWeight >= 100 && fontWeight <= 900) onChange({ fontWeight, bold: fontWeight >= 600 }) }}><option value={100}>Thin</option><option value={200}>Extra light</option><option value={300}>Light</option><option value={400}>Regular</option><option value={500}>Medium</option><option value={600}>Semi bold</option><option value={700}>Bold</option><option value={800}>Extra bold</option><option value={900}>Black</option></select></label>
+            <label>Opacity <span>{style.opacity}%</span><input aria-label={`${fieldLabel} text opacity`} type="range" min="10" max="100" step="5" value={style.opacity} onChange={(event) => onChange({ opacity: Number(event.target.value) })} /></label>
+          </div>
+        </details>
         <button type="button" className="typography-reset" onClick={onReset}>Reset style</button>
       </div>
     </details>
@@ -462,6 +515,14 @@ function App() {
   const [textStyleOverrides, setTextStyleOverrides] = useState<Record<string, Partial<TextStyle>>>({})
   const [photoZoom, setPhotoZoom] = useState(1)
   const [photoOffset, setPhotoOffset] = useState({ x: 0, y: 0 })
+  const [photoAdjustments, setPhotoAdjustments] = useState<PhotoAdjustments>(defaultPhotoAdjustments)
+  const [photoCropCircle, setPhotoCropCircle] = useState(false)
+  const [sourcePhoto, setSourcePhoto] = useState('')
+  const [sourcePhotoZoom, setSourcePhotoZoom] = useState(1)
+  const [sourcePhotoOffset, setSourcePhotoOffset] = useState({ x: 0, y: 0 })
+  const [sourcePhotoScaleX, setSourcePhotoScaleX] = useState(1)
+  const [sourcePhotoScaleY, setSourcePhotoScaleY] = useState(1)
+  const [exportScale, setExportScale] = useState(2)
   const [isDragging, setIsDragging] = useState(false)
   const [dark, setDark] = useState(false)
   const [zoom, setZoom] = useState(100)
@@ -475,6 +536,7 @@ function App() {
   const [search, setSearch] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
   const photoInput = useRef<HTMLInputElement>(null)
+  const sourcePhotoEditor = useRef<HTMLDivElement>(null)
   const csvInput = useRef<HTMLInputElement>(null)
   const photo = employee.PHOTO
   const previewSvg = useMemo(() => template ? applyTemplate(template, employee, mapping, textStyleOverrides) : '', [template, employee, mapping, textStyleOverrides])
@@ -500,11 +562,15 @@ function App() {
         baseline: originalY + originalHeight,
         fontSize: style.fontSize,
         fontFamily: style.fontFamily,
+        fontWeight: style.fontWeight,
+        opacity: style.opacity,
         align: style.align,
         fill: style.color,
         background: object.bounds.background,
-        bold: style.bold,
         italic: style.italic,
+        letterSpacing: style.letterSpacing,
+        textTransform: style.textTransform,
+        underline: style.underline,
       }]
     })
     const mappedObjectIds = new Set(fields.map(({ key }) => mapping[key]).filter(Boolean))
@@ -525,11 +591,15 @@ function App() {
         baseline: y + height,
         fontSize: style.fontSize,
         fontFamily: style.fontFamily,
+        fontWeight: style.fontWeight,
+        opacity: style.opacity,
         align: style.align,
         fill: style.color,
         background: object.bounds.background,
-        bold: style.bold,
         italic: style.italic,
+        letterSpacing: style.letterSpacing,
+        textTransform: style.textTransform,
+        underline: style.underline,
       }]
     })
     return [...employeeOverlays, ...pageOverlays]
@@ -558,6 +628,16 @@ function App() {
   }, [notice])
 
   useEffect(() => {
+    const handlePrintShortcut = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'p' || !(event.ctrlKey || event.metaKey) || event.repeat) return
+      event.preventDefault()
+      window.print()
+    }
+    window.addEventListener('keydown', handlePrintShortcut)
+    return () => window.removeEventListener('keydown', handlePrintShortcut)
+  }, [])
+
+  useEffect(() => {
     const pdfLoadingTask = template?.pdfLoadingTask
     return () => {
       if (pdfLoadingTask) void pdfLoadingTask.destroy()
@@ -572,7 +652,7 @@ function App() {
         ])
         if (employeeResponse.ok) {
           const savedEmployees = await employeeResponse.json() as Employee[]
-          if (savedEmployees.length) { setEmployees(savedEmployees); setEmployee(savedEmployees[0]) }
+          if (savedEmployees.length) { setEmployees(savedEmployees); setEmployee(savedEmployees[0]); setSourcePhoto(savedEmployees[0].PHOTO) }
         }
         if (exportResponse.ok) {
           const savedExports = await exportResponse.json() as { createdAt: string; employee: string; format: string }[]
@@ -697,9 +777,61 @@ function App() {
     if (!file) return
     if (!['image/jpeg', 'image/png'].includes(file.type) || file.size > 10 * 1024 * 1024) { setNotice('Use a JPG or PNG smaller than 10 MB.'); return }
     const reader = new FileReader()
-    reader.onload = () => { updateEmployee('PHOTO', String(reader.result)); setNotice('Photo loaded. Drag it in the preview to reposition.') }
+    reader.onload = () => {
+      const photoData = String(reader.result)
+      updateEmployee('PHOTO', photoData)
+      setSourcePhoto(photoData)
+      setSourcePhotoZoom(1)
+      setSourcePhotoOffset({ x: 0, y: 0 })
+      setSourcePhotoScaleX(1)
+      setSourcePhotoScaleY(1)
+      setPhotoZoom(1)
+      setPhotoOffset({ x: 0, y: 0 })
+      setPhotoAdjustments(defaultPhotoAdjustments)
+      setNotice('Photo loaded. Adjust the original in the circular editor below.')
+    }
     reader.readAsDataURL(file)
     event.target.value = ''
+  }
+
+  const applySourcePhotoCrop = async () => {
+    if (!sourcePhoto) return
+    try {
+      const image = new Image()
+      image.src = sourcePhoto
+      await new Promise<void>((resolve, reject) => {
+        image.onload = () => resolve()
+        image.onerror = () => reject(new Error('The uploaded photo could not be opened.'))
+      })
+      const size = 1024
+      const canvas = document.createElement('canvas')
+      canvas.width = size
+      canvas.height = size
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('Could not create the photo crop canvas.')
+      const scale = Math.min(size / image.naturalWidth, size / image.naturalHeight) * sourcePhotoZoom
+      const width = image.naturalWidth * scale * sourcePhotoScaleX
+      const height = image.naturalHeight * scale * sourcePhotoScaleY
+      const offsetX = sourcePhotoOffset.x * size / sourcePhotoFrameSize
+      const offsetY = sourcePhotoOffset.y * size / sourcePhotoFrameSize
+      context.save()
+      context.beginPath()
+      context.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2)
+      context.clip()
+      context.filter = `brightness(${photoAdjustments.brightness}%) contrast(${photoAdjustments.contrast}%) saturate(${photoAdjustments.saturation}%)`
+      context.imageSmoothingEnabled = true
+      context.imageSmoothingQuality = 'high'
+      context.drawImage(image, (size - width) / 2 + offsetX, (size - height) / 2 + offsetY, width, height)
+      context.restore()
+      updateEmployee('PHOTO', canvas.toDataURL('image/png'))
+      setPhotoZoom(1)
+      setPhotoOffset({ x: 0, y: 0 })
+      setPhotoAdjustments(defaultPhotoAdjustments)
+      setPhotoCropCircle(true)
+      setNotice('Circular crop applied to the photo. Save changes to keep it in this employee record.')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not apply the circular photo crop.')
+    }
   }
 
   const importRoster = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -720,7 +852,7 @@ function App() {
         return { PHOTO: values.PHOTO || '', FULL_NAME: values.FULL_NAME || '', POSITION: values.POSITION || '', EMPLOYEE_ID: values.EMPLOYEE_ID || '', PHONE_NUMBER: values.PHONE_NUMBER || '' }
       }).filter((row) => row.FULL_NAME || row.EMPLOYEE_ID)
       if (!normalized.length) throw new Error('No employees found. Expected PHOTO, FULL_NAME, POSITION, EMPLOYEE_ID, PHONE_NUMBER columns.')
-      setEmployees(normalized); setEmployee(normalized[0]); setNotice(`${normalized.length} employees imported.`)
+      setEmployees(normalized); selectEmployee(normalized[0]); setNotice(`${normalized.length} employees imported.`)
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not read this spreadsheet.') }
     event.target.value = ''
   }
@@ -748,13 +880,18 @@ function App() {
 
   const createCardSvg = (person: Employee) => {
     const esc = (value: string) => value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[char] || char)
-    const safePhoto = person.PHOTO && /^data:image\/(png|jpeg);base64,/i.test(person.PHOTO) ? `<image href="${person.PHOTO}" x="66" y="72" width="254" height="318" preserveAspectRatio="xMidYMid slice"/>` : '<circle cx="193" cy="195" r="53" fill="#d5ded8"/><path d="M98 365c6-73 42-108 95-108s89 35 95 108" fill="#d5ded8"/>'
+    const photoClipPath = photoCropCircle ? '<circle cx="210" cy="359" r="130"/>' : '<rect x="80" y="196" width="260" height="326" rx="12"/>'
+    const safePhoto = person.PHOTO && /^data:image\/(png|jpeg);base64,/i.test(person.PHOTO) ? `<defs><clipPath id="card-photo-clip">${photoClipPath}</clipPath>${createPhotoFilterMarkup(photoAdjustments)}</defs><g clip-path="url(#card-photo-clip)"><image href="${person.PHOTO}" x="80" y="196" width="260" height="326" preserveAspectRatio="xMidYMid slice" filter="url(#photo-adjustments)" transform="translate(${340 + photoOffset.x * 2} ${359 + photoOffset.y * 2}) scale(${photoZoom}) translate(-340 -359)"/></g>` : '<circle cx="193" cy="195" r="53" fill="#d5ded8"/><path d="M98 365c6-73 42-108 95-108s89 35 95 108" fill="#d5ded8"/>'
+    const fullName = formatTextWithStyle(formatEmployeeField('FULL_NAME', person.FULL_NAME), resolveTextStyle('FULL_NAME', undefined, textStyleOverrides))
+    const position = formatTextWithStyle(formatEmployeeField('POSITION', person.POSITION), resolveTextStyle('POSITION', undefined, textStyleOverrides))
+    const employeeId = formatTextWithStyle(person.EMPLOYEE_ID, resolveTextStyle('EMPLOYEE_ID', undefined, textStyleOverrides))
+    const phoneNumber = formatTextWithStyle(person.PHONE_NUMBER, resolveTextStyle('PHONE_NUMBER', undefined, textStyleOverrides))
     const textAttributes = (key: Field) => {
       if (!textStyleOverrides[key]) return ''
       const style = resolveTextStyle(key, undefined, textStyleOverrides)
-      return `font-family="${esc(style.fontFamily)}" font-size="${style.fontSize * 2}" font-weight="${style.bold ? 700 : 400}" font-style="${style.italic ? 'italic' : 'normal'}" fill="${esc(style.color)}" text-anchor="${style.align === 'center' ? 'middle' : style.align === 'right' ? 'end' : 'start'}"`
+      return `font-family="${esc(style.fontFamily)}" font-size="${style.fontSize * 2}" font-weight="${style.fontWeight}" font-style="${style.italic ? 'italic' : 'normal'}" fill="${esc(style.color)}" fill-opacity="${style.opacity / 100}" text-anchor="${style.align === 'center' ? 'middle' : style.align === 'right' ? 'end' : 'start'}" letter-spacing="${style.letterSpacing * 2}" text-decoration="${style.underline ? 'underline' : 'none'}"`
     }
-    return `<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="600" viewBox="0 0 1050 600"><rect width="1050" height="600" rx="20" fill="#f5f4ed"/><rect width="24" height="600" fill="#d75338"/><path d="M24 0h1026v152H24z" fill="#1f3935"/><text x="80" y="85" font-family="Arial,sans-serif" font-size="24" fill="#db765d" font-weight="700" letter-spacing="3">FIELDNOTES / STUDIO</text><text x="80" y="128" font-family="Arial,sans-serif" font-size="18" fill="#dce5db">DESIGNING THINGS THAT MATTER</text><rect x="80" y="196" width="260" height="326" rx="12" fill="#e2e4da"/>${safePhoto}<text x="392" y="286" ${textAttributes('FULL_NAME')}>${esc(formatVietnameseUppercase(person.FULL_NAME))}</text><text x="394" y="338" ${textAttributes('POSITION')}>${esc(formatVietnameseUppercase(person.POSITION))}</text><path d="M394 380h540" stroke="#d5d9cf" stroke-width="2"/><text x="394" y="430" font-family="Arial,sans-serif" font-size="16" fill="#8a928c" letter-spacing="2">EMPLOYEE ID</text><text x="394" y="464" ${textAttributes('EMPLOYEE_ID')}>${esc(person.EMPLOYEE_ID)}</text><text x="710" y="430" font-family="Arial,sans-serif" font-size="16" fill="#8a928c" letter-spacing="2">PHONE</text><text x="710" y="464" ${textAttributes('PHONE_NUMBER')}>${esc(person.PHONE_NUMBER)}</text><circle cx="945" cy="545" r="7" fill="#d75338"/></svg>`
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="600" viewBox="0 0 1050 600"><rect width="1050" height="600" rx="20" fill="#f5f4ed"/><rect width="24" height="600" fill="#d75338"/><path d="M24 0h1026v152H24z" fill="#1f3935"/><text x="80" y="85" font-family="Arial,sans-serif" font-size="24" fill="#db765d" font-weight="700" letter-spacing="3">FIELDNOTES / STUDIO</text><text x="80" y="128" font-family="Arial,sans-serif" font-size="18" fill="#dce5db">DESIGNING THINGS THAT MATTER</text><rect x="80" y="196" width="260" height="326" rx="12" fill="#e2e4da"/>${safePhoto}<text x="392" y="286" ${textAttributes('FULL_NAME')}>${esc(fullName)}</text><text x="394" y="338" ${textAttributes('POSITION')}>${esc(position)}</text><path d="M394 380h540" stroke="#d5d9cf" stroke-width="2"/><text x="394" y="430" font-family="Arial,sans-serif" font-size="16" fill="#8a928c" letter-spacing="2">EMPLOYEE ID</text><text x="394" y="464" ${textAttributes('EMPLOYEE_ID')}>${esc(employeeId)}</text><text x="710" y="430" font-family="Arial,sans-serif" font-size="16" fill="#8a928c" letter-spacing="2">PHONE</text><text x="710" y="464" ${textAttributes('PHONE_NUMBER')}>${esc(phoneNumber)}</text><circle cx="945" cy="545" r="7" fill="#d75338"/></svg>`
   }
 
   const exportFile = async (format: string) => {
@@ -768,7 +905,7 @@ function App() {
       if (format === 'SVG') downloadBlob(exportSvg(), `${base}.svg`)
       if (format === 'PNG' || format === 'PDF') {
         const pdfModule = format === 'PDF' ? await import('jspdf') : null
-        const highResolutionPage = template?.pdfDocument ? await renderPdfPage(template.pdfDocument, previewPage, 300 / 72, liveTextOverlays) : null
+        const highResolutionPage = template?.pdfDocument ? await renderPdfPage(template.pdfDocument, previewPage, (300 / 72) * exportScale, liveTextOverlays) : null
         const sourcePreview = highResolutionPage?.preview || (template?.preview ? template.pages?.[previewPage - 1] || template.preview : '')
         const sourceWidthPt = highResolutionPage?.widthPt || template?.width || 1050
         const sourceHeightPt = highResolutionPage?.heightPt || template?.height || 600
@@ -777,13 +914,18 @@ function App() {
         const imageUrl = sourcePreview || URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
         image.src = imageUrl
         await new Promise<void>((resolve, reject) => { image.onload = () => resolve(); image.onerror = () => reject(new Error('Preview could not be rendered.')) })
-        const canvas = document.createElement('canvas'); canvas.width = sourcePreview ? image.naturalWidth : (image.naturalWidth || 1050) * 2; canvas.height = sourcePreview ? image.naturalHeight : (image.naturalHeight || 600) * 2
+        const naturalWidth = image.naturalWidth || 1050
+        const naturalHeight = image.naturalHeight || 600
+        const requestedScale = highResolutionPage ? 1 : exportScale
+        const previewScale = Math.min(requestedScale, Math.sqrt(maxExportPixels / (naturalWidth * naturalHeight)), 32767 / naturalWidth, 32767 / naturalHeight)
+        const outputWasCapped = Boolean(highResolutionPage?.wasCapped) || previewScale < requestedScale
+        const canvas = document.createElement('canvas'); canvas.width = Math.ceil(naturalWidth * previewScale); canvas.height = Math.ceil(naturalHeight * previewScale)
         const context = canvas.getContext('2d')!
         if (format === 'PDF') { context.fillStyle = '#ffffff'; context.fillRect(0, 0, canvas.width, canvas.height) }
         context.drawImage(image, 0, 0, canvas.width, canvas.height)
         if (!sourcePreview) URL.revokeObjectURL(imageUrl)
         if (sourcePreview && template?.kind === 'AI' && employee.PHOTO) {
-          const overlayMarkup = createLiveOverlayMarkup(template, employee, [], photoZoom, photoOffset, previewPage)
+          const overlayMarkup = createLiveOverlayMarkup(template, employee, [], photoZoom, photoOffset, photoAdjustments, previewPage)
           const overlaySvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${template.width}" height="${template.height}" viewBox="0 0 ${template.width} ${template.height}">${overlayMarkup}</svg>`
           const overlayImage = new Image()
           const overlayUrl = URL.createObjectURL(new Blob([overlaySvg], { type: 'image/svg+xml' }))
@@ -794,16 +936,17 @@ function App() {
         }
         if (format === 'PNG') canvas.toBlob((blob) => blob && downloadBlob(blob, `${base}.png`), 'image/png')
         else {
-          const widthPt = sourcePreview ? sourceWidthPt : canvas.width * 72 / 600
-          const heightPt = sourcePreview ? sourceHeightPt : canvas.height * 72 / 600
+          const widthPt = sourcePreview ? sourceWidthPt : canvas.width * 72 / (300 * exportScale)
+          const heightPt = sourcePreview ? sourceHeightPt : canvas.height * 72 / (300 * exportScale)
           const pdf = new pdfModule!.jsPDF({ orientation: widthPt >= heightPt ? 'landscape' : 'portrait', unit: 'pt', format: [widthPt, heightPt] })
           pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, widthPt, heightPt)
           downloadBlob(pdf.output('blob'), `${base}${sourcePreview && template?.pages?.length ? `-page-${previewPage}` : ''}.pdf`)
         }
         if (highResolutionPage) {
           const dpi = Math.round(canvas.width / sourceWidthPt * 72)
-          setNotice(`${format} exported at ${canvas.width} × ${canvas.height} px (${dpi} DPI), page ${previewPage}.`)
-        } else if (sourcePreview) setNotice(`${format} exported from the original artwork preview, page ${previewPage}.`)
+          setNotice(`${format} exported at ${canvas.width} × ${canvas.height} px (${dpi} DPI), page ${previewPage}.${outputWasCapped ? ' Resolution was limited to a browser-safe size.' : ''}`)
+        } else if (outputWasCapped) setNotice(`${format} exported at ${canvas.width} × ${canvas.height} px; resolution was limited to a browser-safe size.`)
+        else if (sourcePreview) setNotice(`${format} exported from the original artwork preview, page ${previewPage}.`)
       }
       if (format === 'ZIP') {
         const JSZip = (await import('jszip')).default
@@ -861,12 +1004,24 @@ if (doc && source) {
     matchText[key] = prompt("Confirm the existing template text for " + key + ":", suggested);
   }
   function normalizeText(value) { return String(value || "").replace(/[\\r\\n\\t]+/g, " ").replace(/\\s+/g, " ").replace(/^\\s+|\\s+$/g, "").toLowerCase(); }
+  function applyTextTransform(value, style) {
+    value = String(value || "");
+    if (!style) return value;
+    if (style.textTransform === "uppercase") return value.toUpperCase();
+    if (style.textTransform === "lowercase") return value.toLowerCase();
+    if (style.textTransform === "capitalize") return value.replace(/\\b\\w/g, function (character) { return character.toUpperCase(); });
+    return value;
+  }
   function applyTextStyle(frame, style) {
     if (!style) return;
     var attributes = frame.textRange.characterAttributes;
     attributes.size = style.fontSize;
-    attributes.fauxBold = style.bold;
+    attributes.fauxBold = style.fontWeight >= 600;
     attributes.fauxItalic = style.italic;
+    if (typeof attributes.opacity !== "undefined") attributes.opacity = style.opacity;
+    if (typeof attributes.tracking !== "undefined") attributes.tracking = style.letterSpacing;
+    if (typeof attributes.underline !== "undefined") attributes.underline = style.underline;
+    if (typeof attributes.leading !== "undefined") attributes.leading = style.fontSize * style.lineHeight;
     var family = String(style.fontFamily).split(",")[0].replace(/^\\s+|\\s+$/g, "").replace(/^['"]|['"]$/g, "");
     var selectedFont = null;
     for (var f = 0; f < app.textFonts.length; f++) {
@@ -890,13 +1045,13 @@ if (doc && source) {
     for (var j = 0; j < keys.length; j++) {
       var field = keys[j];
       if (frame.name === field || frame.contents === "{{" + field + "}}" || (matchText[field] && normalizeText(frame.contents) === normalizeText(matchText[field]))) {
-        frame.contents = values[field];
+        frame.contents = applyTextTransform(values[field], textStyles[field]);
         applyTextStyle(frame, textStyles[field]);
       }
     }
     var normalizedFrameText = normalizeText(frame.contents);
     for (var e = 0; e < extraTextEdits.length; e++) {
-      if (normalizeText(extraTextEdits[e].source) === normalizedFrameText) { frame.contents = extraTextEdits[e].value; applyTextStyle(frame, extraTextEdits[e].textStyle); break; }
+      if (normalizeText(extraTextEdits[e].source) === normalizedFrameText) { frame.contents = applyTextTransform(extraTextEdits[e].value, extraTextEdits[e].textStyle); applyTextStyle(frame, extraTextEdits[e].textStyle); break; }
     }
   }
   var photoFile = File.openDialog("Optional: choose a replacement photo for a placed item named PHOTO");
@@ -919,9 +1074,27 @@ if (doc && source) {
 `
   }
 
-  const selectEmployee = (person: Employee) => setEmployee(person)
+  const selectEmployee = (person: Employee) => {
+    setEmployee(person)
+    setSourcePhoto(person.PHOTO)
+    setSourcePhotoZoom(1)
+    setSourcePhotoOffset({ x: 0, y: 0 })
+    setSourcePhotoScaleX(1)
+    setSourcePhotoScaleY(1)
+    setPhotoZoom(1)
+    setPhotoOffset({ x: 0, y: 0 })
+    setPhotoAdjustments(defaultPhotoAdjustments)
+  }
   const navItems = [{ label: 'Dashboard', icon: LayoutDashboard }, { label: 'Upload template', icon: CloudUpload }, { label: 'Employee editor', icon: Users }, { label: 'Template management', icon: FolderOpen }, { label: 'Export history', icon: History }, { label: 'Settings', icon: Settings }]
-  const cardStyleVariables: CardStyleVariables = {}
+  const cardStyleVariables: CardStyleVariables = {
+    '--photo-brightness': `${photoAdjustments.brightness}%`,
+    '--photo-contrast': `${photoAdjustments.contrast}%`,
+    '--photo-saturation': `${photoAdjustments.saturation}%`,
+    '--photo-frame-height': photoCropCircle ? 'auto' : '84%',
+    '--photo-frame-aspect': photoCropCircle ? '1' : 'auto',
+    '--photo-border-radius': photoCropCircle ? '50%' : '5px',
+    '--photo-corner-display': photoCropCircle ? 'none' : 'block',
+  }
   fields.forEach(({ key }) => {
     if (!textStyleOverrides[key]) return
     const style = resolveTextStyle(key, undefined, textStyleOverrides)
@@ -929,10 +1102,15 @@ if (doc && source) {
     Object.assign(cardStyleVariables, {
       [`--${prefix}-font-family`]: style.fontFamily,
       [`--${prefix}-font-size`]: `${style.fontSize}px`,
-      [`--${prefix}-font-weight`]: style.bold ? '700' : '400',
+      [`--${prefix}-font-weight`]: String(style.fontWeight),
+      [`--${prefix}-opacity`]: String(style.opacity / 100),
       [`--${prefix}-font-style`]: style.italic ? 'italic' : 'normal',
       [`--${prefix}-color`]: style.color,
       [`--${prefix}-align`]: style.align,
+      [`--${prefix}-letter-spacing`]: `${style.letterSpacing}px`,
+      [`--${prefix}-line-height`]: String(style.lineHeight),
+      [`--${prefix}-text-transform`]: style.textTransform,
+      [`--${prefix}-text-decoration`]: style.underline ? 'underline' : 'none',
     })
   })
 
@@ -953,13 +1131,24 @@ if (doc && source) {
         <div className="editor-layout">
           <section className="form-column">
             <div className="section-title-row"><div><h2>Employee details</h2><p>Fields update your card preview instantly.</p></div><button className="more-button" title="More options"><MoreHorizontal size={19} /></button></div>
-            <div className="employee-tabs"><div className="tabs-scroll">{employees.map((person, index) => <button key={`${person.EMPLOYEE_ID}-${index}`} className={person.EMPLOYEE_ID === employee.EMPLOYEE_ID ? 'employee-tab selected' : 'employee-tab'} onClick={() => selectEmployee(person)}><span className="tab-initials">{person.FULL_NAME.split(' ').map((word) => word[0]).slice(-2).join('')}</span>{person.FULL_NAME.split(' ').slice(-2).join(' ')}</button>)}</div><button className="add-tab" title="Add new employee" onClick={() => { const fresh = { PHOTO: '', FULL_NAME: '', POSITION: '', EMPLOYEE_ID: `EMP-${String(251 + employees.length).padStart(4, '0')}`, PHONE_NUMBER: '' }; setEmployees((current) => [...current, fresh]); setEmployee(fresh) }}><Plus size={16} /></button></div>
+            <div className="employee-tabs"><div className="tabs-scroll">{employees.map((person, index) => <button key={`${person.EMPLOYEE_ID}-${index}`} className={person.EMPLOYEE_ID === employee.EMPLOYEE_ID ? 'employee-tab selected' : 'employee-tab'} onClick={() => selectEmployee(person)}><span className="tab-initials">{person.FULL_NAME.split(' ').map((word) => word[0]).slice(-2).join('')}</span>{person.FULL_NAME.split(' ').slice(-2).join(' ')}</button>)}</div><button className="add-tab" title="Add new employee" onClick={() => { const fresh = { PHOTO: '', FULL_NAME: '', POSITION: '', EMPLOYEE_ID: `EMP-${String(251 + employees.length).padStart(4, '0')}`, PHONE_NUMBER: '' }; setEmployees((current) => [...current, fresh]); selectEmployee(fresh) }}><Plus size={16} /></button></div>
             <div className="form-card">
               <div className="form-card-heading"><div><h3>Personal information</h3><span>EMPLOYEE RECORD</span></div><span className="record-state"><span /> Active</span></div>
               <div className="field-label photo-label">Photo <span>JPG or PNG · max 10 MB</span></div>
               <div className="photo-uploader" onClick={() => photoInput.current?.click()} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); const f = event.dataTransfer.files[0]; if (f) { const dt = new DataTransfer(); dt.items.add(f); if (photoInput.current) { photoInput.current.files = dt.files; photoInput.current.dispatchEvent(new Event('change', { bubbles: true })) } } }}>
                 <div className="photo-thumb">{photo ? <img src={photo} alt="Employee" /> : <UserRound size={23} />}</div><div className="photo-copy"><strong>{photo ? 'Photo uploaded' : 'Upload employee photo'}</strong><span>Drag a file here or <b>browse</b></span></div><button className="upload-icon" title="Browse photo"><ImagePlus size={17} /></button>
               </div>
+              {sourcePhoto && <div className="source-photo-editor">
+                <div className="source-photo-editor-heading"><strong>Edit uploaded photo</strong><span>Full photo is shown; drag or resize it manually</span></div>
+                <div className="source-photo-editor-frame" ref={sourcePhotoEditor} onPointerDown={(event) => { event.currentTarget.setPointerCapture(event.pointerId); const start = { x: event.clientX - sourcePhotoOffset.x, y: event.clientY - sourcePhotoOffset.y }; const move = (pointer: PointerEvent) => setSourcePhotoOffset({ x: pointer.clientX - start.x, y: pointer.clientY - start.y }); const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end) }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', end) }} title="Drag to reposition the face">
+                  <img src={sourcePhoto} alt="Original uploaded photo crop" draggable={false} style={{ transform: `translate(${sourcePhotoOffset.x}px, ${sourcePhotoOffset.y}px) scale(${sourcePhotoScaleX}, ${sourcePhotoScaleY}) scale(${sourcePhotoZoom})`, filter: `brightness(${photoAdjustments.brightness}%) contrast(${photoAdjustments.contrast}%) saturate(${photoAdjustments.saturation}%)` }} />
+                </div>
+                <label className="source-photo-zoom">Zoom <span>{Math.round(sourcePhotoZoom * 100)}%</span><input aria-label="Uploaded photo zoom" type="range" min="50" max="300" value={sourcePhotoZoom * 100} onChange={(event) => setSourcePhotoZoom(Number(event.target.value) / 100)} /></label>
+                <label className="source-photo-scale">Width <span>{Math.round(sourcePhotoScaleX * 100)}%</span><input aria-label="Uploaded photo width" type="range" min="50" max="200" value={sourcePhotoScaleX * 100} onChange={(event) => setSourcePhotoScaleX(Number(event.target.value) / 100)} /></label>
+                <label className="source-photo-scale">Height <span>{Math.round(sourcePhotoScaleY * 100)}%</span><input aria-label="Uploaded photo height" type="range" min="50" max="200" value={sourcePhotoScaleY * 100} onChange={(event) => setSourcePhotoScaleY(Number(event.target.value) / 100)} /></label>
+                <div className="source-photo-actions"><button type="button" className="button-save" onClick={() => void applySourcePhotoCrop()}><Check size={14} /> Apply circular crop</button>{employee.PHOTO !== sourcePhoto && <button type="button" className="button-secondary" onClick={() => { updateEmployee('PHOTO', sourcePhoto); setPhotoZoom(1); setPhotoOffset({ x: 0, y: 0 }); setPhotoAdjustments(defaultPhotoAdjustments); setPhotoCropCircle(false); setNotice('Restored the original uploaded photo.') }}>Restore original</button>}</div>
+                <p>Adjust width and height independently; changing only one may stretch the photo. The applied crop replaces the card photo, while the original upload stays here.</p>
+              </div>}
               <div className="input-fields">{fields.map(({ key, label, icon: Icon }) => {
                 const style = resolveTextStyle(key, template?.objects.find((object) => object.id === mapping[key]), textStyleOverrides)
                 return <div className="employee-field" key={key}>
@@ -967,8 +1156,17 @@ if (doc && source) {
                   <TypographyEditor fieldLabel={label} style={style} onChange={(changes) => setTextStyleOverrides((current) => ({ ...current, [key]: { ...current[key], ...changes } }))} onReset={() => setTextStyleOverrides((current) => { const next = { ...current }; delete next[key]; return next })} />
                 </div>
               })}</div>
-              <div className="crop-controls"><div><strong>Photo framing</strong><span>Drag in the preview to reposition</span></div><div className="crop-tools"><button title="Zoom out" onClick={() => setPhotoZoom((v) => Math.max(.8, v - .1))}><ZoomOut size={15} /></button><input aria-label="Photo zoom" type="range" min="80" max="180" value={photoZoom * 100} onChange={(event) => setPhotoZoom(Number(event.target.value) / 100)} /><button title="Zoom in" onClick={() => setPhotoZoom((v) => Math.min(1.8, v + .1))}><ZoomIn size={15} /></button></div></div>
-              <div className="form-footer"><button className="button-plain" onClick={() => { setEmployee(initialEmployee); setPhotoZoom(1); setPhotoOffset({ x: 0, y: 0 }) }}><RotateCcw size={15} /> Reset</button><button className="button-secondary" onClick={() => { setEmployees((current) => [...current, { ...employee, EMPLOYEE_ID: `${employee.EMPLOYEE_ID}-COPY` }]); setNotice('Employee duplicated.') }}><Copy size={15} /> Duplicate</button><button className="button-save" onClick={() => void saveChanges()}><Save size={15} /> Save changes</button></div>
+              <div className="crop-controls"><div><strong>Photo framing</strong><span>Drag on the photo to move · zoom 50–300%</span></div><div className="crop-tools"><button title="Zoom out" onClick={() => setPhotoZoom((value) => Math.max(.5, value - .1))}><ZoomOut size={15} /></button><input aria-label="Photo zoom" type="range" min="50" max="300" value={photoZoom * 100} onChange={(event) => setPhotoZoom(Number(event.target.value) / 100)} /><span className="photo-zoom-value">{Math.round(photoZoom * 100)}%</span><button title="Zoom in" onClick={() => setPhotoZoom((value) => Math.min(3, value + .1))}><ZoomIn size={15} /></button></div></div>
+              {!template && <div className="photo-shape-row"><span>Photo frame</span><div><button type="button" className={photoCropCircle ? 'photo-shape-option' : 'photo-shape-option selected'} aria-pressed={!photoCropCircle} onClick={() => setPhotoCropCircle(false)}>Rectangle</button><button type="button" className={photoCropCircle ? 'photo-shape-option selected' : 'photo-shape-option'} aria-pressed={photoCropCircle} onClick={() => setPhotoCropCircle(true)}>Circle</button></div></div>}
+              <div className="photo-enhancement">
+                <div className="photo-enhancement-heading"><div><strong>Photo enhancement</strong><span>Adjustments apply to preview and exports</span></div><button type="button" className="auto-enhance-button" onClick={() => setPhotoAdjustments({ brightness: 108, contrast: 110, saturation: 112 })}><Sparkles size={13} /> Auto improve</button></div>
+                <div className="photo-adjustment-grid">
+                  {([{ key: 'brightness', label: 'Brightness' }, { key: 'contrast', label: 'Contrast' }, { key: 'saturation', label: 'Color' }] as const).map(({ key, label }) => <label key={key}>{label}<span>{photoAdjustments[key]}%</span><input aria-label={`Photo ${label.toLowerCase()}`} type="range" min="60" max="150" value={photoAdjustments[key]} onChange={(event) => setPhotoAdjustments((current) => ({ ...current, [key]: Number(event.target.value) }))} /></label>)}
+                </div>
+                <button type="button" className="photo-reset-button" onClick={() => { setPhotoZoom(1); setPhotoOffset({ x: 0, y: 0 }); setPhotoAdjustments(defaultPhotoAdjustments) }}><RotateCcw size={12} /> Reset photo edits</button>
+                <p className="photo-quality-note">Local enhancement and high-resolution export improve appearance and output size, but cannot restore details missing from a blurry original like an AI super-resolution model.</p>
+              </div>
+              <div className="form-footer"><button className="button-plain" onClick={() => { setEmployee(initialEmployee); setSourcePhoto(initialEmployee.PHOTO); setSourcePhotoZoom(1); setSourcePhotoOffset({ x: 0, y: 0 }); setSourcePhotoScaleX(1); setSourcePhotoScaleY(1); setPhotoZoom(1); setPhotoOffset({ x: 0, y: 0 }); setPhotoAdjustments(defaultPhotoAdjustments); setPhotoCropCircle(false) }}><RotateCcw size={15} /> Reset</button><button className="button-secondary" onClick={() => { setEmployees((current) => [...current, { ...employee, EMPLOYEE_ID: `${employee.EMPLOYEE_ID}-COPY` }]); setNotice('Employee duplicated.') }}><Copy size={15} /> Duplicate</button><button className="button-save" onClick={() => void saveChanges()}><Save size={15} /> Save changes</button></div>
             </div>
             {pageTextFields.length > 0 && <div className="mapping-card"><div className="mapping-heading"><FileText size={16} /><div><strong>Page {previewPage} text fields</strong><span>Edit each text field and its typography; changes appear in the preview and exports.</span></div></div><div className="input-fields">{pageTextFields.map((object, index) => {
               const label = `Page ${previewPage} text ${index + 1}`
@@ -988,19 +1186,19 @@ if (doc && source) {
               <div className="board-topline"><span><span className="board-live-dot" /> LIVE CANVAS</span><span>100% · RGB</span></div>
               <div className="artboard-wrap" style={{ transform: `scale(${zoom / 100})`, aspectRatio: template?.preview ? `${template.width}/${template.height}` : undefined, ...cardStyleVariables, ...(template?.preview && template.height > template.width ? { width: 'auto', height: '82%' } : {}) }}>
                 {template?.preview ? <img className="imported-svg-preview" src={template.pages?.[previewPage - 1] || template.preview} alt={`${template.name} page ${previewPage}`} /> : template?.kind === 'SVG' && previewSvg ? <img className="imported-svg-preview" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(showOriginal ? template.source : previewSvg)}`} alt={showOriginal ? 'Original template preview' : 'Edited template preview'} /> : template?.kind === 'AI' ? <div className="preview-unavailable"><FileText size={28} /><strong>No PDF-compatible preview</strong><span>This AI file is saved unchanged. Open it in Illustrator to inspect and edit its artwork.</span></div> : <div className="staff-card"><div className="card-brand"><div className="brand-line"><span>FIELDNOTES</span><span className="brand-symbol">✳</span></div><small>PEOPLE MAKE THE PLACE</small></div><div className="card-body"><div className="portrait-frame" onPointerDown={(event) => { if (!photo) return; event.currentTarget.setPointerCapture(event.pointerId); const start = { x: event.clientX - photoOffset.x, y: event.clientY - photoOffset.y }; const move = (e: PointerEvent) => setPhotoOffset({ x: e.clientX - start.x, y: e.clientY - start.y }); const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end) }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', end) }} title={photo ? 'Drag photo to reposition' : 'Upload a photo to preview'}>{previewEmployee.PHOTO ? <img style={{ transform: `translate(${photoOffset.x}px, ${photoOffset.y}px) scale(${photoZoom})` }} src={previewEmployee.PHOTO} alt="Employee portrait" /> : <div className="portrait-placeholder"><UserRound size={42} strokeWidth={1.2} /><span>PHOTO</span></div>}<div className="portrait-corner" /></div><div className="card-copy"><span className="card-eyebrow">TEAM MEMBER</span><h3>{previewEmployee.FULL_NAME || 'Your Name Here'}</h3><p className="card-position">{previewEmployee.POSITION || 'Your role'}</p><div className="card-divider" /><div className="card-meta"><div><small>EMPLOYEE ID</small><span>{previewEmployee.EMPLOYEE_ID || 'EMP-0000'}</span></div><div><small>PHONE</small><span>{previewEmployee.PHONE_NUMBER || '+84 000 000 000'}</span></div></div></div></div><div className="card-bottom"><span>FIELDNOTES.STUDIO</span><span className="bottom-mark">FN / 24</span></div></div>}
-                {template?.kind === 'AI' && template.preview && <svg className="ai-live-overlay" width={template.width} height={template.height} viewBox={`0 0 ${template.width} ${template.height}`} preserveAspectRatio="none" role="img" aria-label="Live employee card preview"><title>Edited employee card preview</title><g dangerouslySetInnerHTML={{ __html: createLiveOverlayMarkup(template, employee, liveTextOverlays, photoZoom, photoOffset, previewPage) }} />{employee.PHOTO && template.photoFrame?.page === previewPage && <circle cx={template.photoFrame.x + template.photoFrame.width / 2} cy={template.photoFrame.y + template.photoFrame.height / 2} r={Math.min(template.photoFrame.width, template.photoFrame.height) * 0.47} fill="transparent" pointerEvents="all" style={{ cursor: 'grab' }} onPointerDown={(event) => { const bounds = event.currentTarget.ownerSVGElement!.getBoundingClientRect(); const scaleX = template.width / bounds.width; const scaleY = template.height / bounds.height; const startX = event.clientX; const startY = event.clientY; const initial = photoOffset; const move = (pointer: PointerEvent) => setPhotoOffset({ x: initial.x + (pointer.clientX - startX) * scaleX, y: initial.y - (pointer.clientY - startY) * scaleY }); const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end) }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', end, { once: true }) }} />}</svg>}
+                {template?.kind === 'AI' && template.preview && <svg className="ai-live-overlay" width={template.width} height={template.height} viewBox={`0 0 ${template.width} ${template.height}`} preserveAspectRatio="none" role="img" aria-label="Live employee card preview"><title>Edited employee card preview</title><g dangerouslySetInnerHTML={{ __html: createLiveOverlayMarkup(template, employee, liveTextOverlays, photoZoom, photoOffset, photoAdjustments, previewPage) }} />{employee.PHOTO && template.photoFrame?.page === previewPage && <circle cx={template.photoFrame.x + template.photoFrame.width / 2} cy={template.photoFrame.y + template.photoFrame.height / 2} r={Math.min(template.photoFrame.width, template.photoFrame.height) * 0.47} fill="transparent" pointerEvents="all" style={{ cursor: 'grab' }} onPointerDown={(event) => { const bounds = event.currentTarget.ownerSVGElement!.getBoundingClientRect(); const scaleX = template.width / bounds.width; const scaleY = template.height / bounds.height; const startX = event.clientX; const startY = event.clientY; const initial = photoOffset;                 const move = (pointer: PointerEvent) => setPhotoOffset({ x: initial.x + (pointer.clientX - startX) * scaleX, y: initial.y + (pointer.clientY - startY) * scaleY }); const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end) }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', end, { once: true }) }} />}</svg>}
                 {isDragging && <div className="drop-overlay"><CloudUpload size={28} /><strong>Drop your template here</strong><span>SVG, PDF, or Adobe Illustrator</span></div>}
               </div>
               <div className="board-corner bottom-left">{template?.pages ? `PAGE ${previewPage} / ${template.pages.length}` : 'ARTBOARD 01'}</div><div className="board-corner bottom-right">W {template?.width || 1050} · H {template?.height || 600}</div>
             </div>
-            <div className="preview-toolbar"><div className="zoom-tools"><button title="Zoom out" onClick={() => setZoom((v) => Math.max(50, v - 10))}><ZoomOut size={16} /></button><span>{zoom}%</span><button title="Zoom in" onClick={() => setZoom((v) => Math.min(140, v + 10))}><ZoomIn size={16} /></button><i /><button title="Fit to screen" onClick={() => setZoom(100)}><span className="fit-icon">□</span></button></div>{template?.pages && template.pages.length > 1 && <div className="page-switch"><button title="Previous page" disabled={previewPage <= 1} onClick={() => setPreviewPage((page) => Math.max(1, page - 1))}><ChevronLeft size={14} /></button><span>{previewPage} / {template.pages.length}</span><button title="Next page" disabled={previewPage >= template.pages.length} onClick={() => setPreviewPage((page) => Math.min(template.pages!.length, page + 1))}><ChevronRight size={14} /></button></div>}<div className="canvas-actions"><button className={showOriginal ? 'compare-button enabled' : 'compare-button'} disabled={template?.kind === 'AI'} onMouseDown={() => setShowOriginal(true)} onMouseUp={() => setShowOriginal(false)} onMouseLeave={() => setShowOriginal(false)}><ArrowLeftRight size={14} /> Hold to compare</button><button className="export-menu" disabled={exporting} onClick={() => void exportFile('PNG')}><ArrowDownToLine size={15} /> {exporting ? 'Exporting…' : 'Export'} <ChevronDown size={13} /></button></div></div>
+            <div className="preview-toolbar"><div className="zoom-tools"><button title="Zoom out" onClick={() => setZoom((value) => Math.max(25, value - 10))}><ZoomOut size={16} /></button><input aria-label="Canvas zoom" type="range" min="25" max="250" step="5" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /><span>{zoom}%</span><button title="Zoom in" onClick={() => setZoom((value) => Math.min(250, value + 10))}><ZoomIn size={16} /></button><i /><button title="Fit to screen" onClick={() => setZoom(100)}><span className="fit-icon">□</span></button></div>{template?.pages && template.pages.length > 1 && <div className="page-switch"><button title="Previous page" disabled={previewPage <= 1} onClick={() => setPreviewPage((page) => Math.max(1, page - 1))}><ChevronLeft size={14} /></button><span>{previewPage} / {template.pages.length}</span><button title="Next page" disabled={previewPage >= template.pages.length} onClick={() => setPreviewPage((page) => Math.min(template.pages!.length, page + 1))}><ChevronRight size={14} /></button></div>}<div className="canvas-actions"><button className={showOriginal ? 'compare-button enabled' : 'compare-button'} disabled={template?.kind === 'AI'} onMouseDown={() => setShowOriginal(true)} onMouseUp={() => setShowOriginal(false)} onMouseLeave={() => setShowOriginal(false)}><ArrowLeftRight size={14} /> Hold to compare</button><label className="resolution-picker" title="PNG/PDF export size"><span>Export</span><select aria-label="Export resolution" value={exportScale} onChange={(event) => setExportScale(Number(event.target.value))}><option value={2}>2×</option><option value={4}>4×</option></select></label><button className="export-menu" disabled={exporting} onClick={() => void exportFile('PNG')}><ArrowDownToLine size={15} /> {exporting ? 'Exporting…' : 'Export'} <ChevronDown size={13} /></button></div></div>
             <div className="template-drop" onClick={() => fileInput.current?.click()}><div className="drop-icon"><FilePlus2 size={17} /></div><div><strong>{template ? template.name : 'Drop your own template'}</strong><span>{template ? template.kind === 'AI' ? 'PDF-compatible preview · text edits are applied in Illustrator' : 'Click to replace template · SVG objects are editable' : 'SVG is editable here · AI/PDF retained as source assets'}</span></div><button className="browse-button">Browse files <ChevronRight size={14} /></button></div>
             {template?.kind !== 'SVG' && template && <div className="ai-notice"><ShieldCheck size={17} /><span><strong>Original artwork is shown above.</strong> Text edits update the live preview and PNG/PDF exports. To change the native Illustrator text objects, export the JSX bridge, run it in Illustrator, confirm each detected source text, then save the edited .AI copy. Photo relinking requires a placed image named PHOTO in Illustrator.</span></div>}
           </section>
         </div>
 
         <section className="bottom-row"><div className="roster-panel"><div className="panel-heading"><div><h2>Roster preview</h2><span>{employees.length} employees · ready to export</span></div><div className="roster-actions"><div className="search-box"><Search size={14} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search people" /></div><button className="button-secondary compact" onClick={() => csvInput.current?.click()}><Plus size={14} /> Add people</button></div></div><div className="roster-table-wrap"><table><thead><tr><th>EMPLOYEE</th><th>POSITION</th><th>ID</th><th>PHONE</th><th>STATUS</th><th /></tr></thead><tbody>{employees.filter((person) => `${person.FULL_NAME} ${person.EMPLOYEE_ID}`.toLowerCase().includes(search.toLowerCase())).map((person, index) => <tr key={`${person.EMPLOYEE_ID}-${index}`} onClick={() => selectEmployee(person)}><td><span className="table-person"><span className="table-avatar">{person.FULL_NAME.split(' ').map((word) => word[0]).slice(-2).join('')}</span><strong>{person.FULL_NAME || 'Unnamed employee'}</strong></span></td><td>{person.POSITION || '—'}</td><td className="mono-cell">{person.EMPLOYEE_ID || '—'}</td><td>{person.PHONE_NUMBER || '—'}</td><td><span className="ready-pill"><Check size={12} /> Ready</span></td><td><button className="table-delete" title="Remove employee" onClick={(event) => { event.stopPropagation(); setEmployees((items) => items.filter((_, i) => i !== index)) }}><Trash2 size={14} /></button></td></tr>)}</tbody></table></div><button className="roster-import" onClick={() => csvInput.current?.click()}><Plus size={14} /> Import another roster</button></div>
-          <aside className="export-panel"><div className="export-panel-heading"><div className="export-orbit"><ArrowDownToLine size={18} /></div><div><h3>Ready to print</h3><span>Choose an output format</span></div></div><div className="format-list">{[{ format: 'AI', title: 'Adobe Illustrator', sub: 'Downloads .jsx; run in Illustrator to save .ai', icon: FileText, tag: 'JSX' }, { format: 'PDF', title: 'Print-ready PDF', sub: template?.kind === 'AI' ? 'Current preview page' : 'Print-sized PDF', icon: FileText }, { format: 'PNG', title: 'High-res PNG', sub: template?.kind === 'AI' ? 'Current preview page' : '2× resolution', icon: FileImage }, { format: 'SVG', title: 'Scalable vector', sub: 'Best for digital use', icon: Activity }].map(({ format, title, sub, icon: Icon, tag }) => <button className="format-option" key={format} disabled={(format === 'SVG' && (template?.kind === 'AI' || template?.kind === 'PDF')) || exporting} onClick={() => void exportFile(format)}><span className="format-icon"><Icon size={16} /></span><span className="format-copy"><strong>{title}</strong><small>{sub}</small></span>{tag && <span className="format-tag">{tag}</span>}<ChevronRight size={14} /></button>)}</div><button className="bulk-export" onClick={() => void exportFile('ZIP')}><FileArchive size={16} /> {template?.kind === 'AI' ? `Export ${employees.length} JSX bridges as ZIP` : `Export all ${employees.length} as ZIP`} <ArrowDownToLine size={15} /></button><div className="export-footnote"><ShieldCheck size={13} /> Files processed locally in your browser</div></aside>
+          <aside className="export-panel"><div className="export-panel-heading"><div className="export-orbit"><ArrowDownToLine size={18} /></div><div><h3>Ready to print</h3><span>Choose an output format</span></div></div><div className="format-list">{[{ format: 'AI', title: 'Adobe Illustrator', sub: 'Downloads .jsx; run in Illustrator to save .ai', icon: FileText, tag: 'JSX' }, { format: 'PDF', title: 'Print-ready PDF', sub: template?.kind === 'AI' ? 'Current preview page' : 'Print-sized PDF', icon: FileText }, { format: 'PNG', title: 'High-res PNG', sub: template?.kind === 'AI' ? 'Current preview page' : `${exportScale}× resolution`, icon: FileImage }, { format: 'SVG', title: 'Scalable vector', sub: 'Best for digital use', icon: Activity }].map(({ format, title, sub, icon: Icon, tag }) => <button className="format-option" key={format} disabled={(format === 'SVG' && (template?.kind === 'AI' || template?.kind === 'PDF')) || exporting} onClick={() => void exportFile(format)}><span className="format-icon"><Icon size={16} /></span><span className="format-copy"><strong>{title}</strong><small>{sub}</small></span>{tag && <span className="format-tag">{tag}</span>}<ChevronRight size={14} /></button>)}</div><button className="bulk-export" onClick={() => void exportFile('ZIP')}><FileArchive size={16} /> {template?.kind === 'AI' ? `Export ${employees.length} JSX bridges as ZIP` : `Export all ${employees.length} as ZIP`} <ArrowDownToLine size={15} /></button><div className="export-footnote"><ShieldCheck size={13} /> Files processed locally in your browser</div></aside>
           <aside className="history-panel"><div className="history-heading"><h3>Recent exports</h3><button title="View export history" onClick={() => setActiveNav('Export history')}><History size={15} /></button></div>{history.length ? history.slice(0, 5).map((entry, index) => <div className="history-item" key={`${entry}-${index}`}><span className="history-file"><FileText size={14} /></span><span>{entry}</span></div>) : <div className="history-empty"><History size={19} /><span>Your exports will appear here</span></div>}<button className="history-link" onClick={() => setActiveNav('Export history')}>View export history <ChevronRight size={13} /></button></aside>
         </section>
         <footer className="page-footer"><span><Activity size={13} /> FIELDNOTES STUDIO <span className="footer-sep">/</span> DESIGNED FOR PEOPLE OPS</span><span>v1.0.0 <span className="footer-sep">·</span> <button onClick={() => setNotice('Files are processed in the browser first. Stored templates can be removed from Template management.')}>Privacy & security</button></span></footer>
