@@ -20,6 +20,11 @@ type TemplateObject = { id: string; label: string; value: string; type: string; 
 type Template = { name: string; source: string; kind: string; width: number; height: number; preview?: string; pages?: string[]; pdfDocument?: PDFDocumentProxy; pdfLoadingTask?: PDFDocumentLoadingTask; photoFrame?: { x: number; y: number; width: number; height: number; page: number }; objects: TemplateObject[] }
 type StoredTemplate = { id: string; name: string; size: number; createdAt: string }
 type ExportRecord = { id: string; employee: string; format: string; createdAt: string }
+
+function isPdfBackedTemplate(template: Template | null | undefined): template is Template {
+  return template?.kind === 'AI' || template?.kind === 'PDF'
+}
+
 const fields: { key: Field; label: string; icon: typeof UserRound }[] = [
   { key: 'FULL_NAME', label: 'Full name', icon: UserRound },
   { key: 'POSITION', label: 'Position', icon: BriefcaseBusiness },
@@ -523,7 +528,7 @@ function createLiveOverlayMarkup(template: Template, employee: Employee, overlay
 }
 
 function createLiveTextOverlays(template: Template, employee: Employee, mapping: Record<Field | 'PHOTO', string>, overrides: Record<string, Partial<TextStyle>>, pageTextValues: Record<string, string>, page: number, autoFit: boolean) {
-  if (template.kind !== 'AI') return []
+  if (!isPdfBackedTemplate(template)) return []
   const employeeOverlays = fields.flatMap(({ key }) => {
     const object = template.objects.find((item) => item.id === mapping[key] && item.page === page)
     if (!object?.bounds || !employee[key]) return []
@@ -610,7 +615,7 @@ function createLiveTextOverlays(template: Template, employee: Employee, mapping:
   return [...employeeOverlays, ...pageOverlays]
 }
 
-function applyTemplate(template: Template, employee: Employee, mapping: Record<Field | 'PHOTO', string>, textStyleOverrides: Record<string, Partial<TextStyle>>, customFonts: CustomFont[] = [], qrDataUrl = '', qrPlacement = { x: 84, y: 6, size: 12 }, autoFit = false) {
+function applyTemplate(template: Template, employee: Employee, mapping: Record<Field | 'PHOTO', string>, textStyleOverrides: Record<string, Partial<TextStyle>>, customFonts: CustomFont[] = [], qrDataUrl = '', qrPlacement = { x: 84, y: 6, size: 12 }, autoFit = false, photoZoom = 1, photoAdjustments: PhotoAdjustments = defaultPhotoAdjustments) {
   const doc = new DOMParser().parseFromString(template.source, 'image/svg+xml')
   fields.forEach(({ key }) => {
     const target = mapping[key]
@@ -665,6 +670,19 @@ function applyTemplate(template: Template, employee: Employee, mapping: Record<F
     if (image?.tagName.toLowerCase() === 'image' && /^data:image\/(png|jpeg);base64,/i.test(employee.PHOTO)) {
       image.setAttribute('href', employee.PHOTO)
       image.removeAttribute('xlink:href')
+      const style = image.getAttribute('style')?.split(';').filter((rule) => rule.trim() && rule.split(':', 1)[0].trim().toLowerCase() !== 'filter') || []
+      style.push(`filter: brightness(${photoAdjustments.brightness}%) contrast(${photoAdjustments.contrast}%) saturate(${photoAdjustments.saturation}%)`)
+      image.setAttribute('style', style.join(';'))
+      const x = Number.parseFloat(image.getAttribute('x') || '0')
+      const y = Number.parseFloat(image.getAttribute('y') || '0')
+      const width = Number.parseFloat(image.getAttribute('width') || '0')
+      const height = Number.parseFloat(image.getAttribute('height') || '0')
+      if (photoZoom !== 1 && width > 0 && height > 0) {
+        const centerX = x + width / 2
+        const centerY = y + height / 2
+        const zoomTransform = `translate(${centerX} ${centerY}) scale(${photoZoom}) translate(${-centerX} ${-centerY})`
+        image.setAttribute('transform', [image.getAttribute('transform'), zoomTransform].filter(Boolean).join(' '))
+      }
     }
   }
   if (customFonts.length) {
@@ -862,7 +880,7 @@ function App() {
   const canUndoEdit = useMemo(() => editorHistoryVersion >= 0 && editorHistoryRef.current.past.length > 0, [editorHistoryVersion])
   const canRedoEdit = useMemo(() => editorHistoryVersion >= 0 && editorHistoryRef.current.future.length > 0, [editorHistoryVersion])
   const photo = employee.PHOTO
-  const previewSvg = useMemo(() => template ? applyTemplate(template, employee, mapping, textStyleOverrides, customFonts, includeQrCode ? qrCodeDataUrl : '', { x: qrX, y: qrY, size: qrSize }, autoFitText) : '', [template, employee, mapping, textStyleOverrides, customFonts, includeQrCode, qrCodeDataUrl, qrX, qrY, qrSize, autoFitText])
+  const previewSvg = useMemo(() => template ? applyTemplate(template, employee, mapping, textStyleOverrides, customFonts, includeQrCode ? qrCodeDataUrl : '', { x: qrX, y: qrY, size: qrSize }, autoFitText, photoZoom, photoAdjustments) : '', [template, employee, mapping, textStyleOverrides, customFonts, includeQrCode, qrCodeDataUrl, qrX, qrY, qrSize, autoFitText, photoZoom, photoAdjustments])
   const previewEmployee = showOriginal ? initialEmployee : employee
   const liveTextOverlays = useMemo(
     () => template ? createLiveTextOverlays(template, employee, mapping, textStyleOverrides, pageTextValues, previewPage, autoFitText) : [],
@@ -872,8 +890,8 @@ function App() {
     const warnings: string[] = []
     fields.forEach(({ key, label }) => {
       if (!employee[key]) return
-      const object = template?.objects.find((item) => item.id === mapping[key] && (template.kind !== 'AI' || item.page === previewPage))
-      if (template?.kind === 'AI' && !object) return
+      const object = template?.objects.find((item) => item.id === mapping[key] && (!isPdfBackedTemplate(template) || item.page === previewPage))
+      if (isPdfBackedTemplate(template) && !object) return
       const originalStyle = resolveTextStyle(key, object, textStyleOverrides)
       const text = formatEmployeeField(key, employee[key])
       const width = object?.bounds?.width ?? (key === 'PHONE_NUMBER' || key === 'EMPLOYEE_ID' ? 82 : 180)
@@ -881,7 +899,7 @@ function App() {
       const style = autoFitText ? fitTextStyle(text, originalStyle, width, height) : originalStyle
       if (textOverflowsBounds(text, style, width, height)) warnings.push(label)
     })
-    if (template?.kind === 'AI') {
+    if (isPdfBackedTemplate(template)) {
       template.objects.filter((object) => object.type === 'text' && object.page === previewPage && object.bounds && !fields.some(({ key }) => mapping[key] === object.id)).forEach((object) => {
         const text = pageTextValues[object.id] ?? object.value
         const originalStyle = resolveTextStyle('FULL_NAME', object, textStyleOverrides, object.id)
@@ -891,7 +909,7 @@ function App() {
     }
     return warnings
   }, [autoFitText, employee, mapping, pageTextValues, previewPage, template, textStyleOverrides])
-  const pageTextFields = template?.kind === 'AI'
+  const pageTextFields = isPdfBackedTemplate(template)
     ? template.objects.filter((object) => object.type === 'text' && object.page === previewPage && object.bounds && !fields.some(({ key }) => mapping[key] === object.id))
     : []
   const customTextEdits: TemplateTextEdit[] = template?.kind === 'AI'
@@ -1449,6 +1467,23 @@ function App() {
     event.target.value = ''
   }
 
+  const exportRoster = async () => {
+    if (!employees.length) { setNotice('There are no employees to export.'); return }
+    try {
+      const Papa = (await import('papaparse')).default
+      const columns: (keyof Employee)[] = ['PHOTO', 'FULL_NAME', 'POSITION', 'EMPLOYEE_ID', 'PHONE_NUMBER']
+      const csv = Papa.unparse({
+        fields: columns,
+        data: employees.map((person) => columns.map((column) => person[column])),
+      }, { escapeFormulae: true })
+      const date = new Date().toISOString().slice(0, 10)
+      downloadBlob(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }), `employee-roster-${date}.csv`)
+      setNotice(`${employees.length} employees exported to CSV.`)
+    } catch (error) {
+      setNotice(`Could not export roster: ${error instanceof Error ? error.message : 'CSV generation failed.'}`)
+    }
+  }
+
   const saveChanges = async () => {
     const savedEmployee = { ...employee, FULL_NAME: formatVietnameseUppercase(employee.FULL_NAME), POSITION: formatVietnameseUppercase(employee.POSITION) }
     setEmployee(savedEmployee)
@@ -1518,7 +1553,7 @@ function App() {
   }
 
   const exportSvg = (person = employee, qrData = qrCodeDataUrl) => {
-    const source = template?.kind === 'SVG' && template.source ? applyTemplate(template, person, mapping, textStyleOverrides, customFonts, includeQrCode ? qrData : '', { x: qrX, y: qrY, size: qrSize }, autoFitText) : createCardSvg(person, qrData)
+    const source = template?.kind === 'SVG' && template.source ? applyTemplate(template, person, mapping, textStyleOverrides, customFonts, includeQrCode ? qrData : '', { x: qrX, y: qrY, size: qrSize }, autoFitText, photoZoom, photoAdjustments) : createCardSvg(person, qrData)
     return new Blob([source], { type: 'image/svg+xml;charset=utf-8' })
   }
 
@@ -1651,8 +1686,8 @@ function App() {
         if (format === 'PDF') { context.fillStyle = '#ffffff'; context.fillRect(0, 0, canvas.width, canvas.height) }
         context.drawImage(image, 0, 0, canvas.width, canvas.height)
         if (!sourcePreview) URL.revokeObjectURL(imageUrl)
-        if (sourcePreview && template?.kind === 'AI' && !highResolutionPage && (employee.PHOTO || liveTextOverlays.length > 0)) {
-          const overlayMarkup = createLiveOverlayMarkup(template, employee, liveTextOverlays, photoZoom, photoOffset, photoAdjustments, previewPage, customFonts, includeQrCode ? qrCodeDataUrl : '', { x: qrX, y: qrY, size: qrSize })
+        if (sourcePreview && isPdfBackedTemplate(template) && (employee.PHOTO || (!highResolutionPage && liveTextOverlays.length > 0) || includeQrCode)) {
+          const overlayMarkup = createLiveOverlayMarkup(template, employee, highResolutionPage ? [] : liveTextOverlays, photoZoom, photoOffset, photoAdjustments, previewPage, customFonts, includeQrCode ? qrCodeDataUrl : '', { x: qrX, y: qrY, size: qrSize })
           const overlaySvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${template.width}" height="${template.height}" viewBox="0 0 ${template.width} ${template.height}">${overlayMarkup}</svg>`
           const overlayImage = new Image()
           const overlayUrl = URL.createObjectURL(new Blob([overlaySvg], { type: 'image/svg+xml' }))
@@ -2026,31 +2061,31 @@ if (doc && source) {
                 <TypographyEditor fieldLabel={label} style={style} customFonts={customFonts} onFontUpload={importCustomFont} onChange={(changes) => setTextStyleOverrides((current) => ({ ...current, [object.id]: { ...current[object.id], ...changes } }))} onReset={() => setTextStyleOverrides((current) => { const next = { ...current }; delete next[object.id]; return next })} />
               </div>
             })}</div></div>}
-            {(template?.kind === 'SVG' || (template?.kind === 'AI' && template.preview)) && <div className="mapping-card"><div className="mapping-heading"><Link2 size={16} /><div><strong>Template field mapping</strong><span>{template.kind === 'AI' ? 'Match PDF-detected text to Illustrator text frames.' : 'Connect detected text and image objects to employee fields.'}</span></div></div>{template.kind === 'SVG' && <label className="mapping-row"><span>Photo</span><select value={mapping.PHOTO} onChange={(event) => setMapping((current) => ({ ...current, PHOTO: event.target.value }))}><option value="">Not mapped</option>{template.objects.filter((object) => object.type === 'image').map((object) => <option value={object.id} key={object.id}>{object.label}</option>)}</select></label>}{fields.map(({ key, label }) => <label className="mapping-row" key={key}><span>{label}</span><select value={mapping[key]} onChange={(event) => setMapping((current) => ({ ...current, [key]: event.target.value }))}><option value="">Not mapped</option>{template.objects.filter((object) => object.type === 'text').map((object) => <option value={object.id} key={object.id}>{object.label}</option>)}</select></label>)}</div>}
+            {(template?.kind === 'SVG' || (isPdfBackedTemplate(template) && template.preview)) && <div className="mapping-card"><div className="mapping-heading"><Link2 size={16} /><div><strong>Template field mapping</strong><span>{isPdfBackedTemplate(template) ? `Map PDF text to employee fields.${template.photoFrame ? ' The detected portrait frame uses the uploaded photo.' : ''}` : 'Connect detected text and image objects to employee fields.'}</span></div></div>{template.kind === 'SVG' && <label className="mapping-row"><span>Photo</span><select value={mapping.PHOTO} onChange={(event) => setMapping((current) => ({ ...current, PHOTO: event.target.value }))}><option value="">Not mapped</option>{template.objects.filter((object) => object.type === 'image').map((object) => <option value={object.id} key={object.id}>{object.label}</option>)}</select></label>}{fields.map(({ key, label }) => <label className="mapping-row" key={key}><span>{label}</span><select value={mapping[key]} onChange={(event) => setMapping((current) => ({ ...current, [key]: event.target.value }))}><option value="">Not mapped</option>{template.objects.filter((object) => object.type === 'text').map((object) => <option value={object.id} key={object.id}>{object.label}</option>)}</select></label>)}</div>}
             <div className="bulk-card"><div className="bulk-icon"><Grid2X2 size={17} /></div><div className="bulk-copy"><strong>Working with a team?</strong><span>Import a spreadsheet to create cards in bulk.</span></div><button className="bulk-button" onClick={() => csvInput.current?.click()}>Import CSV / Excel <ChevronRight size={14} /></button></div>
           </section>
 
           <section className="preview-column">
-            <div className="preview-heading"><div><h2>{template?.kind === 'AI' ? 'Original artwork preview' : 'Live preview'}</h2><div className="template-info"><span className="template-dot" /> {template?.name || 'Fieldnotes staff card'} <span className="template-sep">·</span> {template ? `${template.width} × ${template.height} ${template.kind === 'SVG' ? 'px' : 'pt'}` : 'Landscape · 3.5 × 2 in'}</div></div><button className="more-button" title="Preview options" aria-label="Preview options" onClick={() => setOpenPanel('preview-options')}><MoreHorizontal size={19} /></button></div>
+            <div className="preview-heading"><div><h2>{isPdfBackedTemplate(template) ? 'Original artwork preview' : 'Live preview'}</h2><div className="template-info"><span className="template-dot" /> {template?.name || 'Fieldnotes staff card'} <span className="template-sep">·</span> {template ? `${template.width} × ${template.height} ${template.kind === 'SVG' ? 'px' : 'pt'}` : 'Landscape · 3.5 × 2 in'}</div></div><button className="more-button" title="Preview options" aria-label="Preview options" onClick={() => setOpenPanel('preview-options')}><MoreHorizontal size={19} /></button></div>
             <div className={`preview-board ${isDragging ? 'dragging' : ''}`} onDragEnter={() => setIsDragging(true)} onDragLeave={() => setIsDragging(false)} onDrop={handleDrop} onDoubleClick={() => fileInput.current?.click()}>
               <div className="board-topline"><span><span className="board-live-dot" /> LIVE CANVAS</span><span>100% · RGB</span></div>
               <div className="artboard-wrap" style={{ transform: `scale(${zoom / 100})`, aspectRatio: template?.preview ? `${template.width}/${template.height}` : undefined, ...cardStyleVariables, ...(template?.preview && template.height > template.width ? { width: 'auto', height: '82%' } : {}) }}>
                 {template?.preview ? <img className="imported-svg-preview" src={template.pages?.[previewPage - 1] || template.preview} alt={`${template.name} page ${previewPage}`} /> : template?.kind === 'SVG' && previewSvg ? <img className="imported-svg-preview" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(showOriginal ? template.source : previewSvg)}`} alt={showOriginal ? 'Original template preview' : 'Edited template preview'} /> : template?.kind === 'AI' ? <div className="preview-unavailable"><FileText size={28} /><strong>No PDF-compatible preview</strong><span>This AI file is saved unchanged. Open it in Illustrator to inspect and edit its artwork.</span></div> : <div className="staff-card"><div className="card-brand"><div className="brand-line"><span>FIELDNOTES</span><span className="brand-symbol">✳</span></div><small>PEOPLE MAKE THE PLACE</small></div><div className="card-body"><div className="portrait-frame" onPointerDown={(event) => { if (!photo) return; event.currentTarget.setPointerCapture(event.pointerId); const start = { x: event.clientX - photoOffset.x, y: event.clientY - photoOffset.y }; const move = (e: PointerEvent) => setPhotoOffset({ x: e.clientX - start.x, y: e.clientY - start.y }); const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end) }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', end) }} title={photo ? 'Drag photo to reposition' : 'Upload a photo to preview'}>{previewEmployee.PHOTO ? <img style={{ transform: `translate(${photoOffset.x}px, ${photoOffset.y}px) scale(${photoZoom})` }} src={previewEmployee.PHOTO} alt="Employee portrait" /> : <div className="portrait-placeholder"><UserRound size={42} strokeWidth={1.2} /><span>PHOTO</span></div>}<div className="portrait-corner" /></div><div className="card-copy"><span className="card-eyebrow">TEAM MEMBER</span><h3>{previewEmployee.FULL_NAME || 'Your Name Here'}</h3><p className="card-position">{previewEmployee.POSITION || 'Your role'}</p><div className="card-divider" /><div className="card-meta"><div><small>EMPLOYEE ID</small><span>{previewEmployee.EMPLOYEE_ID || 'EMP-0000'}</span></div><div><small>PHONE</small><span>{previewEmployee.PHONE_NUMBER || '+84 000 000 000'}</span></div></div></div></div><div className="card-bottom"><span>FIELDNOTES.STUDIO</span><span className="bottom-mark">FN / 24</span></div></div>}
-                {template?.kind === 'AI' && template.preview && <svg className="ai-live-overlay" width={template.width} height={template.height} viewBox={`0 0 ${template.width} ${template.height}`} preserveAspectRatio="none" role="img" aria-label="Live employee card preview"><title>Edited employee card preview</title><g dangerouslySetInnerHTML={{ __html: createLiveOverlayMarkup(template, employee, liveTextOverlays, photoZoom, photoOffset, photoAdjustments, previewPage) }} />{employee.PHOTO && template.photoFrame?.page === previewPage && <circle cx={template.photoFrame.x + template.photoFrame.width / 2} cy={template.photoFrame.y + template.photoFrame.height / 2} r={Math.min(template.photoFrame.width, template.photoFrame.height) * 0.47} fill="transparent" pointerEvents="all" style={{ cursor: 'grab' }} onPointerDown={(event) => { const bounds = event.currentTarget.ownerSVGElement!.getBoundingClientRect(); const scaleX = template.width / bounds.width; const scaleY = template.height / bounds.height; const startX = event.clientX; const startY = event.clientY; const initial = photoOffset;                 const move = (pointer: PointerEvent) => setPhotoOffset({ x: initial.x + (pointer.clientX - startX) * scaleX, y: initial.y + (pointer.clientY - startY) * scaleY }); const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end) }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', end, { once: true }) }} />}</svg>}
+                {isPdfBackedTemplate(template) && template.preview && !showOriginal && <svg className="ai-live-overlay" width={template.width} height={template.height} viewBox={`0 0 ${template.width} ${template.height}`} preserveAspectRatio="none" role="img" aria-label="Edited employee card preview"><title>Edited employee card preview</title><g dangerouslySetInnerHTML={{ __html: createLiveOverlayMarkup(template, employee, liveTextOverlays, photoZoom, photoOffset, photoAdjustments, previewPage) }} />{employee.PHOTO && template.photoFrame?.page === previewPage && <circle cx={template.photoFrame.x + template.photoFrame.width / 2} cy={template.photoFrame.y + template.photoFrame.height / 2} r={Math.min(template.photoFrame.width, template.photoFrame.height) * 0.47} fill="transparent" pointerEvents="all" style={{ cursor: 'grab' }} onPointerDown={(event) => { const bounds = event.currentTarget.ownerSVGElement!.getBoundingClientRect(); const scaleX = template.width / bounds.width; const scaleY = template.height / bounds.height; const startX = event.clientX; const startY = event.clientY; const initial = photoOffset;                 const move = (pointer: PointerEvent) => setPhotoOffset({ x: initial.x + (pointer.clientX - startX) * scaleX, y: initial.y + (pointer.clientY - startY) * scaleY }); const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end) }; window.addEventListener('pointermove', move); window.addEventListener('pointerup', end, { once: true }) }} />}</svg>}
                 {includeQrCode && qrCodeDataUrl && template?.kind !== 'SVG' && <img className="live-qr-overlay" style={{ left: `${qrX}%`, top: `${qrY}%`, width: `${qrSize}%` }} src={qrCodeDataUrl} alt="Employee contact QR code" />}
                 {(showGridGuides || showSafeArea) && <div className={`layout-guides${showGridGuides ? ' show-grid' : ''}`} aria-hidden="true"><div className={showSafeArea ? 'safe-area-guide visible' : 'safe-area-guide'} style={{ inset: `${safeAreaInset}%` }} /></div>}
                 {isDragging && <div className="drop-overlay"><CloudUpload size={28} /><strong>Drop your template here</strong><span>SVG, PDF, or Adobe Illustrator</span></div>}
               </div>
               <div className="board-corner bottom-left">{template?.pages ? `PAGE ${previewPage} / ${template.pages.length}` : 'ARTBOARD 01'}</div><div className="board-corner bottom-right">W {template?.width || 1050} · H {template?.height || 600}</div>
             </div>
-            <div className="preview-toolbar"><div className="zoom-tools"><button title="Zoom out" onClick={() => setZoom((value) => Math.max(25, value - 10))}><ZoomOut size={16} /></button><input aria-label="Canvas zoom" type="range" min="25" max="250" step="5" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /><span>{zoom}%</span><button title="Zoom in" onClick={() => setZoom((value) => Math.min(250, value + 10))}><ZoomIn size={16} /></button><i /><button title="Fit to screen" onClick={() => setZoom(100)}><span className="fit-icon">□</span></button></div>{template?.pages && template.pages.length > 1 && <div className="page-switch"><button title="Previous page" disabled={previewPage <= 1} onClick={() => setPreviewPage((page) => Math.max(1, page - 1))}><ChevronLeft size={14} /></button><span>{previewPage} / {template.pages.length}</span><button title="Next page" disabled={previewPage >= template.pages.length} onClick={() => setPreviewPage((page) => Math.min(template.pages!.length, page + 1))}><ChevronRight size={14} /></button></div>}<div className="canvas-actions"><button className={showOriginal ? 'compare-button enabled' : 'compare-button'} disabled={template?.kind === 'AI'} onMouseDown={() => setShowOriginal(true)} onMouseUp={() => setShowOriginal(false)} onMouseLeave={() => setShowOriginal(false)} onKeyDown={(event) => { if (event.key === ' ' || event.key === 'Enter') setShowOriginal(true) }} onKeyUp={() => setShowOriginal(false)} onBlur={() => setShowOriginal(false)}><ArrowLeftRight size={14} /> Hold to compare</button><label className="resolution-picker" title="PNG/PDF export size"><span>Export</span><select aria-label="Export resolution" value={exportScale} onChange={(event) => setExportScale(Number(event.target.value))}><option value={2}>2×</option><option value={4}>4×</option></select></label><button className="export-menu" disabled={exporting} onClick={() => void exportFile('PNG')}><ArrowDownToLine size={15} /> {exporting ? 'Exporting…' : 'Export'} <ChevronDown size={13} /></button></div></div>
+            <div className="preview-toolbar"><div className="zoom-tools"><button title="Zoom out" onClick={() => setZoom((value) => Math.max(25, value - 10))}><ZoomOut size={16} /></button><input aria-label="Canvas zoom" type="range" min="25" max="250" step="5" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /><span>{zoom}%</span><button title="Zoom in" onClick={() => setZoom((value) => Math.min(250, value + 10))}><ZoomIn size={16} /></button><i /><button title="Fit to screen" onClick={() => setZoom(100)}><span className="fit-icon">□</span></button></div>{template?.pages && template.pages.length > 1 && <div className="page-switch"><button title="Previous page" disabled={previewPage <= 1} onClick={() => setPreviewPage((page) => Math.max(1, page - 1))}><ChevronLeft size={14} /></button><span>{previewPage} / {template.pages.length}</span><button title="Next page" disabled={previewPage >= template.pages.length} onClick={() => setPreviewPage((page) => Math.min(template.pages!.length, page + 1))}><ChevronRight size={14} /></button></div>}<div className="canvas-actions"><button className={showOriginal ? 'compare-button enabled' : 'compare-button'} disabled={template?.kind === 'AI' && !template.preview} onMouseDown={() => setShowOriginal(true)} onMouseUp={() => setShowOriginal(false)} onMouseLeave={() => setShowOriginal(false)} onKeyDown={(event) => { if (event.key === ' ' || event.key === 'Enter') setShowOriginal(true) }} onKeyUp={() => setShowOriginal(false)} onBlur={() => setShowOriginal(false)}><ArrowLeftRight size={14} /> Hold to compare</button><label className="resolution-picker" title="PNG/PDF export size"><span>Export</span><select aria-label="Export resolution" value={exportScale} onChange={(event) => setExportScale(Number(event.target.value))}><option value={2}>2×</option><option value={4}>4×</option></select></label><button className="export-menu" disabled={exporting} onClick={() => void exportFile('PNG')}><ArrowDownToLine size={15} /> {exporting ? 'Exporting…' : 'Export'} <ChevronDown size={13} /></button></div></div>
             <div className="guide-controls" aria-label="Layout guides">
               <label><input type="checkbox" checked={showGridGuides} onChange={(event) => setShowGridGuides(event.target.checked)} /> Grid</label>
               <label><input type="checkbox" checked={showSafeArea} onChange={(event) => setShowSafeArea(event.target.checked)} /> Safe area</label>
               {showSafeArea && <label className="safe-area-range">Inset <span>{safeAreaInset}%</span><input aria-label="Safe area inset" type="range" min="2" max="15" value={safeAreaInset} onChange={(event) => setSafeAreaInset(Number(event.target.value))} /></label>}
               <span>Guides are preview-only</span>
             </div>
-            <div className="template-drop" onClick={() => fileInput.current?.click()}><div className="drop-icon"><FilePlus2 size={17} /></div><div><strong>{template ? template.name : 'Drop your own template'}</strong><span>{template ? template.kind === 'AI' ? 'PDF-compatible preview · text edits are applied in Illustrator' : 'Click to replace template · SVG objects are editable' : 'SVG is editable here · AI/PDF retained as source assets'}</span></div><button type="button" className="browse-button" onClick={(event) => { event.stopPropagation(); fileInput.current?.click() }}>Browse files <ChevronRight size={14} /></button></div>
+            <div className="template-drop" onClick={() => fileInput.current?.click()}><div className="drop-icon"><FilePlus2 size={17} /></div><div><strong>{template ? template.name : 'Drop your own template'}</strong><span>{template ? template.kind === 'AI' ? 'PDF-compatible preview · edits apply in Illustrator and preview exports' : template.kind === 'PDF' ? 'Edit detected text and portrait overlays · original PDF stays unchanged' : 'Click to replace template · SVG text, images, and photo framing are editable' : 'Edit SVG templates in-browser; add PDF/AI for preview-based edits'}</span></div><button type="button" className="browse-button" onClick={(event) => { event.stopPropagation(); fileInput.current?.click() }}>Browse files <ChevronRight size={14} /></button></div>
             {template?.kind !== 'SVG' && template && <div className="ai-notice"><ShieldCheck size={17} /><span><strong>Original artwork is shown above.</strong> Text edits update the live preview and PNG/PDF exports. To change the native Illustrator text objects, export the JSX bridge, run it in Illustrator, confirm each detected source text, then save the edited .AI copy. Photo relinking requires a placed image named PHOTO in Illustrator.</span></div>}
           </section>
         </div>
@@ -2061,7 +2096,7 @@ if (doc && source) {
           <button type="button" className="button-secondary" disabled={printingSheet} onClick={() => void printAllCards()}><FileImage size={14} /> Print {employees.length} cards</button>
         </div>
 
-        <section className="bottom-row"><div className="roster-panel"><div className="panel-heading"><div><h2>Roster preview</h2><span>{employees.length} employees · ready to export</span></div><div className="roster-actions"><div className="search-box"><Search size={14} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search people" /></div><button className="button-secondary compact" onClick={() => csvInput.current?.click()}><Plus size={14} /> Add people</button></div></div><div className="roster-table-wrap"><table><thead><tr><th>EMPLOYEE</th><th>POSITION</th><th>ID</th><th>PHONE</th><th>STATUS</th><th /></tr></thead><tbody>{employees.map((person, index) => ({ person, index })).filter(({ person }) => `${person.FULL_NAME} ${person.EMPLOYEE_ID}`.toLowerCase().includes(search.toLowerCase())).map(({ person, index }) => <tr key={`${person.EMPLOYEE_ID}-${index}`} onClick={() => { selectEmployee(person); setActiveNav('Employee editor') }}><td><span className="table-person"><span className="table-avatar">{person.FULL_NAME.split(' ').map((word) => word[0]).slice(-2).join('')}</span><strong>{person.FULL_NAME || 'Unnamed employee'}</strong></span></td><td>{person.POSITION || '—'}</td><td className="mono-cell">{person.EMPLOYEE_ID || '—'}</td><td>{person.PHONE_NUMBER || '—'}</td><td><span className="ready-pill"><Check size={12} /> Ready</span></td><td><button className="table-delete" title="Remove employee" aria-label={`Remove ${person.FULL_NAME || person.EMPLOYEE_ID}`} onClick={(event) => { event.stopPropagation(); void deleteEmployee(person) }}><Trash2 size={14} /></button></td></tr>)}</tbody></table></div><button className="roster-import" onClick={() => csvInput.current?.click()}><Plus size={14} /> Import another roster</button></div>
+        <section className="bottom-row"><div className="roster-panel"><div className="panel-heading"><div><h2>Roster preview</h2><span>{employees.length} employees · ready to export</span></div><div className="roster-actions"><div className="search-box"><Search size={14} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search people" /></div><button className="button-secondary compact" disabled={!employees.length} onClick={() => void exportRoster()}><ArrowDownToLine size={14} /> Export CSV</button><button className="button-secondary compact" onClick={() => csvInput.current?.click()}><Plus size={14} /> Add people</button></div></div><div className="roster-table-wrap"><table><thead><tr><th>EMPLOYEE</th><th>POSITION</th><th>ID</th><th>PHONE</th><th>STATUS</th><th /></tr></thead><tbody>{employees.map((person, index) => ({ person, index })).filter(({ person }) => `${person.FULL_NAME} ${person.EMPLOYEE_ID}`.toLowerCase().includes(search.toLowerCase())).map(({ person, index }) => <tr key={`${person.EMPLOYEE_ID}-${index}`} onClick={() => { selectEmployee(person); setActiveNav('Employee editor') }}><td><span className="table-person"><span className="table-avatar">{person.FULL_NAME.split(' ').map((word) => word[0]).slice(-2).join('')}</span><strong>{person.FULL_NAME || 'Unnamed employee'}</strong></span></td><td>{person.POSITION || '—'}</td><td className="mono-cell">{person.EMPLOYEE_ID || '—'}</td><td>{person.PHONE_NUMBER || '—'}</td><td><span className="ready-pill"><Check size={12} /> Ready</span></td><td><button className="table-delete" title="Remove employee" aria-label={`Remove ${person.FULL_NAME || person.EMPLOYEE_ID}`} onClick={(event) => { event.stopPropagation(); void deleteEmployee(person) }}><Trash2 size={14} /></button></td></tr>)}</tbody></table></div><button className="roster-import" onClick={() => csvInput.current?.click()}><Plus size={14} /> Import another roster</button></div>
           <aside className="export-panel"><div className="export-panel-heading"><div className="export-orbit"><ArrowDownToLine size={18} /></div><div><h3>Ready to print</h3><span>Choose an output format</span></div></div><div className="format-list">{[{ format: 'AI', title: 'Adobe Illustrator', sub: 'Downloads .jsx; run in Illustrator to save .ai', icon: FileText, tag: 'JSX' }, { format: 'PDF', title: 'Print-ready PDF', sub: template?.kind === 'AI' ? 'Current preview page' : 'Print-sized PDF', icon: FileText }, { format: 'PNG', title: 'High-res PNG', sub: template?.kind === 'AI' ? 'Current preview page' : `${exportScale}× resolution`, icon: FileImage }, { format: 'SVG', title: 'Scalable vector', sub: 'Best for digital use', icon: Activity }].map(({ format, title, sub, icon: Icon, tag }) => <button className="format-option" key={format} disabled={(format === 'SVG' && (template?.kind === 'AI' || template?.kind === 'PDF')) || exporting} onClick={() => void exportFile(format)}><span className="format-icon"><Icon size={16} /></span><span className="format-copy"><strong>{title}</strong><small>{sub}</small></span>{tag && <span className="format-tag">{tag}</span>}<ChevronRight size={14} /></button>)}</div><button className="bulk-export" onClick={() => void exportFile('ZIP')}><FileArchive size={16} /> {template?.kind === 'AI' ? `Export ${employees.length} JSX bridges as ZIP` : `Export all ${employees.length} as ZIP`} <ArrowDownToLine size={15} /></button><div className="export-footnote"><ShieldCheck size={13} /> Files processed locally in your browser</div></aside>
           <aside className="history-panel"><div className="history-heading"><h3>Recent exports</h3><button title="View export history" onClick={() => setActiveNav('Export history')}><History size={15} /></button></div>{history.length ? history.slice(0, 5).map((entry, index) => <div className="history-item" key={`${entry}-${index}`}><span className="history-file"><FileText size={14} /></span><span>{entry}</span></div>) : <div className="history-empty"><History size={19} /><span>Your exports will appear here</span></div>}<button className="history-link" onClick={() => setActiveNav('Export history')}>View export history <ChevronRight size={13} /></button></aside>
         </section>

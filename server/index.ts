@@ -9,6 +9,16 @@ type ExportRecord = { id: string; employee: string; format: string; createdAt: s
 type Store = { templates: TemplateRecord[]; employees: Record<string, unknown>[]; exports: ExportRecord[] }
 type EmployeeRecord = { PHOTO: string; FULL_NAME: string; POSITION: string; EMPLOYEE_ID: string; PHONE_NUMBER: string }
 
+class RequestError extends Error {
+  readonly status = 400
+}
+
+function getErrorStatus(error: unknown) {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return undefined
+  const status = error.status
+  return typeof status === 'number' && status >= 400 && status < 600 ? status : undefined
+}
+
 function isEmployeeRecord(value: unknown): value is EmployeeRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const employee = value as Record<string, unknown>
@@ -56,9 +66,10 @@ const upload = multer({
     filename: (_request, file, callback) => callback(null, `${crypto.randomUUID()}${path.extname(file.originalname).toLowerCase()}`),
   }),
   limits: { fileSize: 100 * 1024 * 1024, files: 1 },
+  defParamCharset: 'utf8',
   fileFilter: (_request, file, callback) => {
     const extension = path.extname(file.originalname).toLowerCase()
-    if (!allowedExtensions.has(extension)) return callback(new Error('Only SVG, PDF, and AI files are accepted.'))
+    if (!allowedExtensions.has(extension)) return callback(new RequestError('Only SVG, PDF, and AI files are accepted.'))
     callback(null, true)
   },
 })
@@ -147,8 +158,8 @@ if (process.env.NODE_ENV === 'production') {
 }
 
 app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
-  const message = error instanceof Error ? error.message : 'Unexpected server error.'
-  const status = error instanceof multer.MulterError ? 400 : 400
+  const status = error instanceof multer.MulterError ? 400 : getErrorStatus(error) ?? 500
+  const message = status >= 500 ? 'Unexpected server error.' : error instanceof Error ? error.message : 'Bad request.'
   response.status(status).json({ error: message })
 })
 
