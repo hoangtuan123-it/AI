@@ -18,6 +18,8 @@ type BrandPreset = { id: string; name: string; styles: Record<Field, Partial<Tex
 type CardStyleVariables = CSSProperties & Partial<Record<`--${string}`, string>>
 type TemplateObject = { id: string; label: string; value: string; type: string; page?: number; textStyle?: Partial<TextStyle>; bounds?: { x: number; y: number; width: number; height: number; fontSize: number; fontFamily: string; bold: boolean; italic: boolean; fill: string; background: string; centered: boolean } }
 type Template = { name: string; source: string; kind: string; width: number; height: number; preview?: string; pages?: string[]; pdfDocument?: PDFDocumentProxy; pdfLoadingTask?: PDFDocumentLoadingTask; photoFrame?: { x: number; y: number; width: number; height: number; page: number }; objects: TemplateObject[] }
+type StoredTemplate = { id: string; name: string; size: number; createdAt: string }
+type ExportRecord = { id: string; employee: string; format: string; createdAt: string }
 const fields: { key: Field; label: string; icon: typeof UserRound }[] = [
   { key: 'FULL_NAME', label: 'Full name', icon: UserRound },
   { key: 'POSITION', label: 'Position', icon: BriefcaseBusiness },
@@ -793,6 +795,7 @@ function App() {
   const [employee, setEmployee] = useState<Employee>(initialEmployee)
   const [employees, setEmployees] = useState<Employee[]>(sampleRows)
   const [template, setTemplate] = useState<Template | null>(null)
+  const [currentTemplateId, setCurrentTemplateId] = useState('')
   const [mapping, setMapping] = useState<Record<Field | 'PHOTO', string>>({ PHOTO: '', FULL_NAME: '', POSITION: '', EMPLOYEE_ID: '', PHONE_NUMBER: '' })
   const [textStyleOverrides, setTextStyleOverrides] = useState<Record<string, Partial<TextStyle>>>({})
   const [photoZoom, setPhotoZoom] = useState(1)
@@ -811,7 +814,11 @@ function App() {
   const [notice, setNotice] = useState('')
   const [exporting, setExporting] = useState(false)
   const [history, setHistory] = useState<string[]>([])
+  const [exportRecords, setExportRecords] = useState<ExportRecord[]>([])
+  const [storedTemplates, setStoredTemplates] = useState<StoredTemplate[]>([])
   const [activeNav, setActiveNav] = useState('Employee editor')
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [openPanel, setOpenPanel] = useState<'help' | 'notifications' | 'employee-options' | 'preview-options' | null>(null)
   const [showOriginal, setShowOriginal] = useState(false)
   const [previewPage, setPreviewPage] = useState(1)
   const [pageTextValues, setPageTextValues] = useState<Record<string, string>>({})
@@ -828,6 +835,8 @@ function App() {
   const [printColumns, setPrintColumns] = useState(2)
   const [printSheetUrls, setPrintSheetUrls] = useState<string[]>([])
   const [printingSheet, setPrintingSheet] = useState(false)
+  const [cardPrintUrls, setCardPrintUrls] = useState<string[]>([])
+  const [printingCardSides, setPrintingCardSides] = useState(false)
   const [brandPresets, setBrandPresets] = useState<BrandPreset[]>([])
   const [brandPresetsLoaded, setBrandPresetsLoaded] = useState(false)
   const [selectedBrandPreset, setSelectedBrandPreset] = useState('')
@@ -840,9 +849,11 @@ function App() {
   const sourcePhotoEditor = useRef<HTMLDivElement>(null)
   const csvInput = useRef<HTMLInputElement>(null)
   const printUrlsRef = useRef<string[]>([])
+  const cardPrintUrlsRef = useRef<string[]>([])
   const applyingHistoryRef = useRef(false)
   const undoActionRef = useRef<() => void>(() => {})
   const redoActionRef = useRef<() => void>(() => {})
+  const printCardActionRef = useRef<() => void>(() => {})
   const editorHistoryRef = useRef<EditorHistory>({
     present: { employee, mapping, pageTextValues, textStyleOverrides },
     past: [],
@@ -862,6 +873,7 @@ function App() {
     fields.forEach(({ key, label }) => {
       if (!employee[key]) return
       const object = template?.objects.find((item) => item.id === mapping[key] && (template.kind !== 'AI' || item.page === previewPage))
+      if (template?.kind === 'AI' && !object) return
       const originalStyle = resolveTextStyle(key, object, textStyleOverrides)
       const text = formatEmployeeField(key, employee[key])
       const width = object?.bounds?.width ?? (key === 'PHONE_NUMBER' || key === 'EMPLOYEE_ID' ? 82 : 180)
@@ -984,6 +996,34 @@ function App() {
   }, [printSheetUrls, printingSheet])
 
   useEffect(() => {
+    if (!printingCardSides || !cardPrintUrls.length) return
+    let active = true
+    const finishPrint = () => {
+      active = false
+      setPrintingCardSides(false)
+      setCardPrintUrls([])
+      cardPrintUrlsRef.current.forEach((url) => URL.revokeObjectURL(url))
+      cardPrintUrlsRef.current = []
+    }
+    window.addEventListener('afterprint', finishPrint, { once: true })
+    const printTimer = window.setTimeout(() => {
+      const images = [...document.querySelectorAll<HTMLImageElement>('.card-print-pages img')]
+      void Promise.all(images.map((image) => image.decode())).then(() => {
+        if (active) window.print()
+      }).catch((error: unknown) => {
+        if (!active) return
+        setNotice(`Could not prepare the card sides for printing: ${error instanceof Error ? error.message : 'image decoding failed.'}`)
+        finishPrint()
+      })
+    }, 100)
+    return () => {
+      active = false
+      window.clearTimeout(printTimer)
+      window.removeEventListener('afterprint', finishPrint)
+    }
+  }, [cardPrintUrls, printingCardSides])
+
+  useEffect(() => {
     if (!notice) return
     const timer = window.setTimeout(() => setNotice(''), 3500)
     return () => window.clearTimeout(timer)
@@ -1004,7 +1044,7 @@ function App() {
       }
       if (event.key.toLowerCase() !== 'p' || !(event.ctrlKey || event.metaKey) || event.repeat) return
       event.preventDefault()
-      window.print()
+      printCardActionRef.current()
     }
     window.addEventListener('keydown', handlePrintShortcut)
     return () => window.removeEventListener('keydown', handlePrintShortcut)
@@ -1028,21 +1068,25 @@ function App() {
           if (savedEmployees.length) { setEmployees(savedEmployees); setEmployee(savedEmployees[0]); setSourcePhoto(savedEmployees[0].PHOTO) }
         }
         if (exportResponse.ok) {
-          const savedExports = await exportResponse.json() as { createdAt: string; employee: string; format: string }[]
+          const savedExports = await exportResponse.json() as ExportRecord[]
+          setExportRecords(savedExports)
           setHistory(savedExports.slice(0, 8).map((item) => `${new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${item.employee} · ${item.format}`))
         }
         if (templateResponse.ok) {
-          const savedTemplates = await templateResponse.json() as { id: string; name: string }[]
+          const savedTemplates = await templateResponse.json() as StoredTemplate[]
+          setStoredTemplates(savedTemplates)
           const latestTemplate = savedTemplates.find((item) => /\.(svg|ai|pdf)$/i.test(item.name))
           if (latestTemplate) {
             const response = await fetch(`/api/templates/${latestTemplate.id}/file`)
             if (response.ok && latestTemplate.name.toLowerCase().endsWith('.svg')) {
               setTemplate(parseTemplate(await response.text(), latestTemplate.name))
+              setCurrentTemplateId(latestTemplate.id)
             } else if (response.ok) {
               const analysis = await analyzePdfCompatible(await response.arrayBuffer())
               const parsed: Template = { name: latestTemplate.name, source: '', kind: latestTemplate.name.split('.').pop()!.toUpperCase(), width: analysis.width, height: analysis.height, preview: analysis.preview, pages: analysis.previews, pdfDocument: analysis.pdfDocument, pdfLoadingTask: analysis.pdfLoadingTask, photoFrame: analysis.photoFrame, objects: analysis.objects }
               const detected = inferEmployeeFromPdf(parsed.objects)
               setTemplate(parsed)
+              setCurrentTemplateId(latestTemplate.id)
               setMapping((current) => ({ ...current, PHOTO: '', ...mapPdfFields(parsed.objects, detected) }))
               setPreviewPage(1)
               if (detected.FULL_NAME || detected.EMPLOYEE_ID) {
@@ -1145,15 +1189,20 @@ function App() {
       }
       const body = new FormData(); body.append('template', file)
       let saveError = ''
+      setCurrentTemplateId('')
       try {
         const response = await fetch('/api/templates', { method: 'POST', body })
         if (!response.ok) {
           const result = await response.json().catch(() => null) as { error?: string } | null
           throw new Error(result?.error || `Upload failed (${response.status}).`)
         }
+        const savedTemplate = await response.json() as StoredTemplate
+        setStoredTemplates((current) => [savedTemplate, ...current.filter((item) => item.id !== savedTemplate.id)])
+        setCurrentTemplateId(savedTemplate.id)
       } catch (error) {
         saveError = error instanceof Error ? error.message : 'The API is unavailable.'
       }
+      setActiveNav('Employee editor')
       if (ext === 'ai') {
         setNotice(saveError
           ? `AI opened for this session only; it was not saved (${saveError}). ${pdfPreviewLoaded ? 'PDF-compatible preview and text were read.' : 'No PDF-compatible preview was found.'} Use the JSX bridge in Illustrator to apply edits to the original.`
@@ -1375,12 +1424,27 @@ function App() {
       } else {
         rows = await parseXlsx(file)
       }
+      let skippedPhotoCount = 0
       const normalized = rows.map((row) => {
         const values = Object.fromEntries(Object.entries(row).map(([key, value]) => [key.toUpperCase().trim(), String(value ?? '')]))
-        return { PHOTO: values.PHOTO || '', FULL_NAME: values.FULL_NAME || '', POSITION: values.POSITION || '', EMPLOYEE_ID: values.EMPLOYEE_ID || '', PHONE_NUMBER: values.PHONE_NUMBER || '' }
+        const importedPhoto = values.PHOTO || ''
+        const photo = importedPhoto.length <= 14 * 1024 * 1024 && /^data:image\/(png|jpeg);base64,/i.test(importedPhoto) ? importedPhoto : ''
+        if (importedPhoto && !photo) skippedPhotoCount++
+        return { PHOTO: photo, FULL_NAME: values.FULL_NAME || '', POSITION: values.POSITION || '', EMPLOYEE_ID: values.EMPLOYEE_ID || '', PHONE_NUMBER: values.PHONE_NUMBER || '' }
       }).filter((row) => row.FULL_NAME || row.EMPLOYEE_ID)
       if (!normalized.length) throw new Error('No employees found. Expected PHOTO, FULL_NAME, POSITION, EMPLOYEE_ID, PHONE_NUMBER columns.')
-      setEmployees(normalized); selectEmployee(normalized[0]); setNotice(`${normalized.length} employees imported.`)
+      setEmployees(normalized)
+      selectEmployee(normalized[0])
+      try {
+        const response = await fetch('/api/employees/bulk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(normalized) })
+        if (!response.ok) {
+          const result = await response.json().catch(() => null) as { error?: string } | null
+          throw new Error(result?.error || `Save failed (${response.status}).`)
+        }
+        setNotice(`${normalized.length} employees imported and saved.${skippedPhotoCount ? ` ${skippedPhotoCount} invalid or unsupported photo value${skippedPhotoCount === 1 ? ' was' : 's were'} skipped; use PNG/JPEG data URLs.` : ''}`)
+      } catch (error) {
+        setNotice(`${normalized.length} employees imported for this session, but not saved to the workspace: ${error instanceof Error ? error.message : 'API unavailable.'}`)
+      }
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not read this spreadsheet.') }
     event.target.value = ''
   }
@@ -1398,6 +1462,58 @@ function App() {
       setNotice('Employee saved. The live preview reflects your changes.')
     } catch (error) {
       setNotice(`Preview updated, but employee data was not saved to the workspace: ${error instanceof Error ? error.message : 'API unavailable.'}`)
+    }
+  }
+
+  const deleteEmployee = async (person: Employee) => {
+    const employeeIndex = employees.indexOf(person)
+    if (employeeIndex < 0) return
+    const nextEmployees = person.EMPLOYEE_ID
+      ? employees.filter((item) => item.EMPLOYEE_ID !== person.EMPLOYEE_ID)
+      : employees.filter((_, index) => index !== employeeIndex)
+    setEmployees(nextEmployees)
+    if (person === employee || (person.EMPLOYEE_ID && person.EMPLOYEE_ID === employee.EMPLOYEE_ID)) {
+      if (nextEmployees.length) selectEmployee(nextEmployees[0])
+      else {
+        setEmployee({ ...initialEmployee, PHOTO: '' })
+        setSourcePhoto('')
+      }
+    }
+    try {
+      const response = await fetch(`/api/employees/${encodeURIComponent(person.EMPLOYEE_ID)}`, { method: 'DELETE' })
+      if (!response.ok) throw new Error(`Delete failed (${response.status}).`)
+      setNotice(`${person.FULL_NAME || person.EMPLOYEE_ID || 'Employee'} removed.`)
+    } catch (error) {
+      setNotice(`Employee removed from this session, but not from stored records: ${error instanceof Error ? error.message : 'API unavailable.'}`)
+    }
+  }
+
+  const deleteStoredTemplate = async (record: StoredTemplate) => {
+    try {
+      const response = await fetch(`/api/templates/${encodeURIComponent(record.id)}`, { method: 'DELETE' })
+      if (!response.ok) throw new Error(`Delete failed (${response.status}).`)
+      setStoredTemplates((current) => current.filter((item) => item.id !== record.id))
+      if (currentTemplateId === record.id) {
+        setTemplate(null)
+        setCurrentTemplateId('')
+        setMapping({ PHOTO: '', FULL_NAME: '', POSITION: '', EMPLOYEE_ID: '', PHONE_NUMBER: '' })
+        setPageTextValues({})
+      }
+      setNotice(`Template "${record.name}" deleted.`)
+    } catch (error) {
+      setNotice(`Could not delete "${record.name}": ${error instanceof Error ? error.message : 'API unavailable.'}`)
+    }
+  }
+
+  const clearExportHistory = async () => {
+    try {
+      const response = await fetch('/api/exports', { method: 'DELETE' })
+      if (!response.ok) throw new Error(`Clear failed (${response.status}).`)
+      setHistory([])
+      setExportRecords([])
+      setNotice('Export history cleared.')
+    } catch (error) {
+      setNotice(`Could not clear export history: ${error instanceof Error ? error.message : 'API unavailable.'}`)
     }
   }
 
@@ -1432,6 +1548,42 @@ function App() {
     const qrMarkup = includeQrCode && qrData.startsWith('data:image/png;base64,') ? `<image href="${qrData}" x="${Math.min(1050 - qrSizePx, 1050 * qrX / 100)}" y="${Math.min(600 - qrSizePx, 600 * qrY / 100)}" width="${qrSizePx}" height="${qrSizePx}" preserveAspectRatio="none"/>` : ''
     return `<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="600" viewBox="0 0 1050 600">${svgFontFaceMarkup(customFonts)}<rect width="1050" height="600" rx="20" fill="#f5f4ed"/><rect width="24" height="600" fill="#d75338"/><path d="M24 0h1026v152H24z" fill="#1f3935"/><text x="80" y="85" font-family="Arial,sans-serif" font-size="24" fill="#db765d" font-weight="700" letter-spacing="3">FIELDNOTES / STUDIO</text><text x="80" y="128" font-family="Arial,sans-serif" font-size="18" fill="#dce5db">DESIGNING THINGS THAT MATTER</text><rect x="80" y="196" width="260" height="326" rx="12" fill="#e2e4da"/>${safePhoto}${textMarkup('FULL_NAME', formatEmployeeField('FULL_NAME', person.FULL_NAME), 392, 286)}${textMarkup('POSITION', formatEmployeeField('POSITION', person.POSITION), 394, 338)}<path d="M394 380h540" stroke="#d5d9cf" stroke-width="2"/><text x="394" y="430" font-family="Arial,sans-serif" font-size="16" fill="#8a928c" letter-spacing="2">EMPLOYEE ID</text>${textMarkup('EMPLOYEE_ID', person.EMPLOYEE_ID, 394, 464)}<text x="710" y="430" font-family="Arial,sans-serif" font-size="16" fill="#8a928c" letter-spacing="2">PHONE</text>${textMarkup('PHONE_NUMBER', person.PHONE_NUMBER, 710, 464)}${qrMarkup}<circle cx="945" cy="545" r="7" fill="#d75338"/></svg>`
   }
+
+  const printCardSides = async () => {
+    if (printingSheet || printingCardSides) {
+      setNotice('A print job is already being prepared.')
+      return
+    }
+    if ((template?.kind === 'AI' || template?.kind === 'PDF') && !template.preview) {
+      setNotice('This source has no PDF-compatible preview to print.')
+      return
+    }
+    const pageCount = template?.pages?.length ? Math.min(template.pages.length, 2) : 1
+    const urls: string[] = []
+    try {
+      for (let page = 1; page <= pageCount; page++) {
+        let blob: Blob
+        if (template?.kind === 'AI' || template?.kind === 'PDF') {
+          const background = template.pages?.[page - 1] || template.preview
+          if (!background) throw new Error(`Preview for page ${page} is unavailable.`)
+          const overlays = createLiveTextOverlays(template, employee, mapping, textStyleOverrides, pageTextValues, page, autoFitText)
+          const markup = createLiveOverlayMarkup(template, employee, overlays, photoZoom, photoOffset, photoAdjustments, page, customFonts, includeQrCode ? qrCodeDataUrl : '', { x: qrX, y: qrY, size: qrSize })
+          blob = new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="${template.width}" height="${template.height}" viewBox="0 0 ${template.width} ${template.height}"><image href="${background}" width="${template.width}" height="${template.height}"/>${markup}</svg>`], { type: 'image/svg+xml;charset=utf-8' })
+        } else {
+          blob = exportSvg(employee, qrCodeDataUrl)
+        }
+        urls.push(URL.createObjectURL(blob))
+      }
+      cardPrintUrlsRef.current = urls
+      setCardPrintUrls(urls)
+      setPrintingCardSides(true)
+      setNotice(`Preparing ${urls.length} card side${urls.length === 1 ? '' : 's'} for printing…`)
+    } catch (error) {
+      urls.forEach((url) => URL.revokeObjectURL(url))
+      setNotice(error instanceof Error ? error.message : 'Could not prepare the card sides for printing.')
+    }
+  }
+  printCardActionRef.current = () => { void printCardSides() }
 
   const printAllCards = async () => {
     if (!employees.length) { setNotice('There are no employee cards to print.'); return }
@@ -1473,6 +1625,10 @@ function App() {
         setNotice('SVG export is not available for AI/PDF sources because it would flatten or replace the original artwork. Use the Illustrator bridge for editable AI output.')
         return
       }
+      if ((format === 'PNG' || format === 'PDF') && template?.kind === 'AI' && !template.preview) {
+        setNotice('This AI file has no PDF-compatible preview to export. Use the Illustrator bridge to create an editable AI file.')
+        return
+      }
       if (format === 'SVG') downloadBlob(exportSvg(), `${base}.svg`)
       if (format === 'PNG' || format === 'PDF') {
         const pdfModule = format === 'PDF' ? await import('jspdf') : null
@@ -1495,8 +1651,8 @@ function App() {
         if (format === 'PDF') { context.fillStyle = '#ffffff'; context.fillRect(0, 0, canvas.width, canvas.height) }
         context.drawImage(image, 0, 0, canvas.width, canvas.height)
         if (!sourcePreview) URL.revokeObjectURL(imageUrl)
-        if (sourcePreview && template?.kind === 'AI' && employee.PHOTO) {
-          const overlayMarkup = createLiveOverlayMarkup(template, employee, [], photoZoom, photoOffset, photoAdjustments, previewPage, customFonts, includeQrCode ? qrCodeDataUrl : '', { x: qrX, y: qrY, size: qrSize })
+        if (sourcePreview && template?.kind === 'AI' && !highResolutionPage && (employee.PHOTO || liveTextOverlays.length > 0)) {
+          const overlayMarkup = createLiveOverlayMarkup(template, employee, liveTextOverlays, photoZoom, photoOffset, photoAdjustments, previewPage, customFonts, includeQrCode ? qrCodeDataUrl : '', { x: qrX, y: qrY, size: qrSize })
           const overlaySvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${template.width}" height="${template.height}" viewBox="0 0 ${template.width} ${template.height}">${overlayMarkup}</svg>`
           const overlayImage = new Image()
           const overlayUrl = URL.createObjectURL(new Blob([overlaySvg], { type: 'image/svg+xml' }))
@@ -1505,7 +1661,12 @@ function App() {
           context.drawImage(overlayImage, 0, 0, canvas.width, canvas.height)
           URL.revokeObjectURL(overlayUrl)
         }
-        if (format === 'PNG') canvas.toBlob((blob) => blob && downloadBlob(blob, `${base}.png`), 'image/png')
+        if (format === 'PNG') {
+          const pngBlob = await new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Could not encode the PNG export.')), 'image/png')
+          })
+          downloadBlob(pngBlob, `${base}.png`)
+        }
         else {
           const widthPt = sourcePreview ? sourceWidthPt : canvas.width * 72 / (300 * exportScale)
           const heightPt = sourcePreview ? sourceHeightPt : canvas.height * 72 / (300 * exportScale)
@@ -1543,7 +1704,14 @@ function App() {
         setNotice('Illustrator script (.jsx) downloaded. In Illustrator, choose File > Scripts > Other Script, open it, then select your original .AI file. The edited .AI is saved beside the original.')
       } else if (format !== 'PNG' && format !== 'PDF') setNotice(format === 'ZIP' && template?.kind === 'AI' ? 'Illustrator bridge scripts exported. Run each JSX file in Illustrator and select the original AI template.' : `${format} export ready.`)
       setHistory((items) => [`${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${employee.FULL_NAME} · ${format}`, ...items].slice(0, 8))
-      try { await fetch('/api/exports', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ employee: employee.FULL_NAME, format }) }) } catch { /* Export history stays in the current session. */ }
+      try {
+        const response = await fetch('/api/exports', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ employee: employee.FULL_NAME, format }) })
+        if (!response.ok) throw new Error(`History save failed (${response.status}).`)
+        const record = await response.json() as ExportRecord
+        setExportRecords((items) => [record, ...items].slice(0, 100))
+      } catch (error) {
+        setNotice(`Export completed, but history was not saved: ${error instanceof Error ? error.message : 'API unavailable.'}`)
+      }
     } catch (error) { setNotice(error instanceof Error ? error.message : 'Export failed.') }
     finally { setExporting(false) }
   }
@@ -1702,20 +1870,73 @@ if (doc && source) {
     ? `${printDimension(template.width)}pt ${printDimension(template.height)}pt`
     : '252pt 144pt'
   const printPageMargin = printingSheet ? '8mm' : '0'
+  const renderNavigationPage = () => {
+    if (activeNav === 'Dashboard') return (
+      <section className="workspace-page">
+        <div className="page-heading"><div><div className="eyebrow">PEOPLE OPERATIONS / OVERVIEW</div><h1>Dashboard</h1><p>Your card-production workspace at a glance.</p></div><button className="button-primary" onClick={() => setActiveNav('Employee editor')}><Users size={15} /> Open employee editor</button></div>
+        <div className="dashboard-stats">
+          <article><span>EMPLOYEES</span><strong>{employees.length}</strong><small>People in the current roster</small></article>
+          <article><span>SAVED TEMPLATES</span><strong>{storedTemplates.length}</strong><small>Files in workspace storage</small></article>
+          <article><span>RECENT EXPORTS</span><strong>{exportRecords.length}</strong><small>Saved export records</small></article>
+        </div>
+        <section className="workspace-card"><h2>Quick actions</h2><div className="quick-actions">
+          <button onClick={() => { setActiveNav('Upload template'); fileInput.current?.click() }}><CloudUpload size={18} /><strong>Upload template</strong><span>Use an SVG, PDF, or Illustrator file</span></button>
+          <button onClick={() => { setActiveNav('Employee editor'); csvInput.current?.click() }}><Upload size={18} /><strong>Import roster</strong><span>Bring in employee details from CSV/XLSX</span></button>
+          <button onClick={() => setActiveNav('Export history')}><History size={18} /><strong>Review exports</strong><span>See previously generated files</span></button>
+        </div></section>
+      </section>
+    )
+    if (activeNav === 'Upload template') return (
+      <section className="workspace-page">
+        <div className="page-heading"><div><div className="eyebrow">WORKSPACE / TEMPLATES</div><h1>Upload a template</h1><p>Choose an SVG for in-browser editing, or a PDF-compatible PDF/AI source.</p></div></div>
+        <div className="workspace-card upload-page-card"><CloudUpload size={34} /><h2>{template ? `Current template: ${template.name}` : 'No template selected'}</h2><p>SVG, PDF, and AI files up to 100 MB are supported.</p><button className="button-primary" onClick={() => fileInput.current?.click()}><Upload size={15} /> Browse files</button></div>
+      </section>
+    )
+    if (activeNav === 'Template management') return (
+      <section className="workspace-page">
+        <div className="page-heading"><div><div className="eyebrow">WORKSPACE / LIBRARY</div><h1>Template management</h1><p>Manage source files saved in this workspace.</p></div><button className="button-primary" onClick={() => { setActiveNav('Upload template'); fileInput.current?.click() }}><Plus size={15} /> Add template</button></div>
+        <div className="workspace-card">
+          {storedTemplates.length ? <div className="managed-list">{storedTemplates.map((record) => <div className="managed-row" key={record.id}><FileText size={18} /><div><strong>{record.name}</strong><span>{(record.size / (1024 * 1024)).toFixed(2)} MB · Added {new Date(record.createdAt).toLocaleDateString()}</span></div><button className="button-plain" onClick={() => void deleteStoredTemplate(record)}><Trash2 size={14} /> Delete</button></div>)}</div> : <div className="workspace-empty"><FolderOpen size={24} /><strong>No saved templates</strong><span>Upload a template to add it to this library.</span></div>}
+        </div>
+      </section>
+    )
+    if (activeNav === 'Export history') return (
+      <section className="workspace-page">
+        <div className="page-heading"><div><div className="eyebrow">WORKSPACE / ACTIVITY</div><h1>Export history</h1><p>Download history records saved in this workspace.</p></div><button className="button-secondary" disabled={!exportRecords.length} onClick={() => void clearExportHistory()}><Trash2 size={14} /> Clear history</button></div>
+        <div className="workspace-card">
+          {exportRecords.length ? <div className="managed-list">{exportRecords.map((record) => <div className="managed-row" key={record.id}><FileArchive size={18} /><div><strong>{record.employee || 'Unnamed employee'} · {record.format}</strong><span>{new Date(record.createdAt).toLocaleString()}</span></div></div>)}</div> : <div className="workspace-empty"><History size={24} /><strong>No saved exports yet</strong><span>Export a card to create the first history record.</span></div>}
+        </div>
+      </section>
+    )
+    return (
+      <section className="workspace-page">
+        <div className="page-heading"><div><div className="eyebrow">WORKSPACE / PREFERENCES</div><h1>Settings</h1><p>Adjust editor preferences for this session.</p></div></div>
+        <div className="workspace-card settings-list">
+          <label><span><strong>Dark appearance</strong><small>Use the dark workspace theme.</small></span><input type="checkbox" checked={dark} onChange={(event) => setDark(event.target.checked)} /></label>
+          <label><span><strong>Auto-fit text</strong><small>Reduce oversized text to fit the detected field bounds.</small></span><input type="checkbox" checked={autoFitText} onChange={(event) => setAutoFitText(event.target.checked)} /></label>
+          <label><span><strong>Show grid guides</strong><small>Display alignment guides on the editor canvas.</small></span><input type="checkbox" checked={showGridGuides} onChange={(event) => setShowGridGuides(event.target.checked)} /></label>
+          <label><span><strong>Show safe area</strong><small>Show the printable safe-area boundary.</small></span><input type="checkbox" checked={showSafeArea} onChange={(event) => setShowSafeArea(event.target.checked)} /></label>
+          <div className="settings-note"><ShieldCheck size={16} /><span>Templates, employee records, and export history are stored by the local workspace API. Appearance and typography presets are kept in this browser.</span></div>
+        </div>
+      </section>
+    )
+  }
 
   return (
-    <div className={`${dark ? 'app-shell dark' : 'app-shell'}${printingSheet ? ' printing-sheet' : ''}`} onDragOver={(event) => event.preventDefault()}>
+    <div className={`${dark ? 'app-shell dark' : 'app-shell'}${printingSheet ? ' printing-sheet' : ''}${printingCardSides ? ' printing-card-sides' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}`} onDragOver={(event) => event.preventDefault()}>
       <style media="print">{`@page{size:${printPageSize};margin:${printPageMargin}}`}</style>
       <aside className="sidebar">
-        <div className="brand"><div className="brand-mark">fn</div><div><strong>fieldnotes</strong><span>PEOPLE STUDIO</span></div><button className="collapse-button" title="Collapse sidebar"><ChevronLeft size={17} /></button></div>
+        <div className="brand"><div className="brand-mark">fn</div><div><strong>fieldnotes</strong><span>PEOPLE STUDIO</span></div><button className="collapse-button" title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-expanded={!sidebarCollapsed} onClick={() => setSidebarCollapsed((value) => !value)}>{sidebarCollapsed ? <ChevronRight size={17} /> : <ChevronLeft size={17} />}</button></div>
         <div className="workspace-switch"><div className="workspace-avatar">F</div><div><strong>Fieldnotes Studio</strong><span>Free workspace</span></div><ChevronDown size={15} /></div>
         <div className="nav-caption">WORKSPACE</div>
-        <nav className="main-nav">{navItems.map(({ label, icon: Icon }) => <button key={label} className={activeNav.toLowerCase() === label.toLowerCase() ? 'nav-item active' : 'nav-item'} onClick={() => { setActiveNav(label); if (label === 'Upload template') fileInput.current?.click() }}><Icon size={17} strokeWidth={1.8} /><span>{label}</span>{label === 'Export history' && history.length > 0 && <span className="nav-count">{history.length}</span>}</button>)}</nav>
+        <nav className="main-nav">{navItems.map(({ label, icon: Icon }) => <button key={label} className={activeNav.toLowerCase() === label.toLowerCase() ? 'nav-item active' : 'nav-item'} onClick={() => { setActiveNav(label); if (label === 'Upload template') fileInput.current?.click() }}><Icon size={17} strokeWidth={1.8} /><span>{label}</span>{label === 'Export history' && exportRecords.length > 0 && <span className="nav-count">{exportRecords.length}</span>}</button>)}</nav>
         <div className="sidebar-bottom"><div className="storage-label"><span>Storage</span><span>LOCAL</span></div><div className="storage-track"><span /></div><div className="storage-caption">Saved in the workspace data volume</div><div className="sidebar-user"><div className="user-avatar">MA</div><div><strong>Minh Anh Nguyen</strong><span>Workspace admin</span></div><MoreHorizontal size={18} /></div></div>
       </aside>
 
       <main className="main-area">
-        <header className="topbar"><div className="breadcrumbs"><span>Workspace</span><ChevronRight size={14} /><strong>{activeNav}</strong></div><div className="top-actions"><div className="status-chip"><span className="status-dot" /> All changes saved</div><button className="icon-button" title="Help"><CircleHelp size={18} /></button><button className="icon-button" title="Notifications"><Bell size={18} /></button><button className="theme-toggle" title="Toggle theme" onClick={() => setDark(!dark)}>{dark ? <Sun size={16} /> : <Moon size={16} />}</button><div className="top-avatar">MA</div></div></header>
+        <header className="topbar"><div className="breadcrumbs"><span>Workspace</span><ChevronRight size={14} /><strong>{activeNav}</strong></div><div className="top-actions"><div className="status-chip"><span className="status-dot" /> All changes saved</div><button className="icon-button" title="Help" aria-label="Help" onClick={() => setOpenPanel('help')}><CircleHelp size={18} /></button><button className="icon-button" title="Notifications" aria-label="Notifications" onClick={() => setOpenPanel('notifications')}><Bell size={18} /></button><button className="theme-toggle" title="Toggle theme" aria-label="Toggle theme" onClick={() => setDark(!dark)}>{dark ? <Sun size={16} /> : <Moon size={16} />}</button><div className="top-avatar">MA</div></div></header>
+        {activeNav === 'Employee editor' ? (
+        <>
         <section className="page-heading"><div><div className="eyebrow"><span>PEOPLE OPERATIONS</span><span className="eyebrow-dot">/</span><span>DESIGN WORKSPACE</span></div><h1>Employee editor</h1><p>Personalize your staff cards, then export print-ready files.</p></div><div className="heading-actions"><button className="button-secondary" onClick={() => csvInput.current?.click()}><Upload size={15} /> Import roster</button><button className="button-primary" onClick={() => void exportFile('AI')} disabled={exporting}><ArrowDownToLine size={16} /> Export card <ChevronDown size={14} /></button></div></section>
 
         <div className="editor-history-toolbar" aria-label="Edit history">
@@ -1725,7 +1946,7 @@ if (doc && source) {
         </div>
         <div className="editor-layout">
           <section className="form-column">
-            <div className="section-title-row"><div><h2>Employee details</h2><p>Fields update your card preview instantly.</p></div><button className="more-button" title="More options"><MoreHorizontal size={19} /></button></div>
+            <div className="section-title-row"><div><h2>Employee details</h2><p>Fields update your card preview instantly.</p></div><button className="more-button" title="More options" aria-label="Employee options" onClick={() => setOpenPanel('employee-options')}><MoreHorizontal size={19} /></button></div>
             <div className="employee-tabs"><div className="tabs-scroll">{employees.map((person, index) => <button key={`${person.EMPLOYEE_ID}-${index}`} className={person.EMPLOYEE_ID === employee.EMPLOYEE_ID ? 'employee-tab selected' : 'employee-tab'} onClick={() => selectEmployee(person)}><span className="tab-initials">{person.FULL_NAME.split(' ').map((word) => word[0]).slice(-2).join('')}</span>{person.FULL_NAME.split(' ').slice(-2).join(' ')}</button>)}</div><button className="add-tab" title="Add new employee" onClick={() => { const fresh = { PHOTO: '', FULL_NAME: '', POSITION: '', EMPLOYEE_ID: `EMP-${String(251 + employees.length).padStart(4, '0')}`, PHONE_NUMBER: '' }; setEmployees((current) => [...current, fresh]); selectEmployee(fresh) }}><Plus size={16} /></button></div>
             <div className="form-card">
               <div className="form-card-heading"><div><h3>Personal information</h3><span>EMPLOYEE RECORD</span></div><span className="record-state"><span /> Active</span></div>
@@ -1810,7 +2031,7 @@ if (doc && source) {
           </section>
 
           <section className="preview-column">
-            <div className="preview-heading"><div><h2>{template?.kind === 'AI' ? 'Original artwork preview' : 'Live preview'}</h2><div className="template-info"><span className="template-dot" /> {template?.name || 'Fieldnotes staff card'} <span className="template-sep">·</span> {template ? `${template.width} × ${template.height} ${template.kind === 'SVG' ? 'px' : 'pt'}` : 'Landscape · 3.5 × 2 in'}</div></div><button className="more-button" title="Preview options"><MoreHorizontal size={19} /></button></div>
+            <div className="preview-heading"><div><h2>{template?.kind === 'AI' ? 'Original artwork preview' : 'Live preview'}</h2><div className="template-info"><span className="template-dot" /> {template?.name || 'Fieldnotes staff card'} <span className="template-sep">·</span> {template ? `${template.width} × ${template.height} ${template.kind === 'SVG' ? 'px' : 'pt'}` : 'Landscape · 3.5 × 2 in'}</div></div><button className="more-button" title="Preview options" aria-label="Preview options" onClick={() => setOpenPanel('preview-options')}><MoreHorizontal size={19} /></button></div>
             <div className={`preview-board ${isDragging ? 'dragging' : ''}`} onDragEnter={() => setIsDragging(true)} onDragLeave={() => setIsDragging(false)} onDrop={handleDrop} onDoubleClick={() => fileInput.current?.click()}>
               <div className="board-topline"><span><span className="board-live-dot" /> LIVE CANVAS</span><span>100% · RGB</span></div>
               <div className="artboard-wrap" style={{ transform: `scale(${zoom / 100})`, aspectRatio: template?.preview ? `${template.width}/${template.height}` : undefined, ...cardStyleVariables, ...(template?.preview && template.height > template.width ? { width: 'auto', height: '82%' } : {}) }}>
@@ -1822,14 +2043,14 @@ if (doc && source) {
               </div>
               <div className="board-corner bottom-left">{template?.pages ? `PAGE ${previewPage} / ${template.pages.length}` : 'ARTBOARD 01'}</div><div className="board-corner bottom-right">W {template?.width || 1050} · H {template?.height || 600}</div>
             </div>
-            <div className="preview-toolbar"><div className="zoom-tools"><button title="Zoom out" onClick={() => setZoom((value) => Math.max(25, value - 10))}><ZoomOut size={16} /></button><input aria-label="Canvas zoom" type="range" min="25" max="250" step="5" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /><span>{zoom}%</span><button title="Zoom in" onClick={() => setZoom((value) => Math.min(250, value + 10))}><ZoomIn size={16} /></button><i /><button title="Fit to screen" onClick={() => setZoom(100)}><span className="fit-icon">□</span></button></div>{template?.pages && template.pages.length > 1 && <div className="page-switch"><button title="Previous page" disabled={previewPage <= 1} onClick={() => setPreviewPage((page) => Math.max(1, page - 1))}><ChevronLeft size={14} /></button><span>{previewPage} / {template.pages.length}</span><button title="Next page" disabled={previewPage >= template.pages.length} onClick={() => setPreviewPage((page) => Math.min(template.pages!.length, page + 1))}><ChevronRight size={14} /></button></div>}<div className="canvas-actions"><button className={showOriginal ? 'compare-button enabled' : 'compare-button'} disabled={template?.kind === 'AI'} onMouseDown={() => setShowOriginal(true)} onMouseUp={() => setShowOriginal(false)} onMouseLeave={() => setShowOriginal(false)}><ArrowLeftRight size={14} /> Hold to compare</button><label className="resolution-picker" title="PNG/PDF export size"><span>Export</span><select aria-label="Export resolution" value={exportScale} onChange={(event) => setExportScale(Number(event.target.value))}><option value={2}>2×</option><option value={4}>4×</option></select></label><button className="export-menu" disabled={exporting} onClick={() => void exportFile('PNG')}><ArrowDownToLine size={15} /> {exporting ? 'Exporting…' : 'Export'} <ChevronDown size={13} /></button></div></div>
+            <div className="preview-toolbar"><div className="zoom-tools"><button title="Zoom out" onClick={() => setZoom((value) => Math.max(25, value - 10))}><ZoomOut size={16} /></button><input aria-label="Canvas zoom" type="range" min="25" max="250" step="5" value={zoom} onChange={(event) => setZoom(Number(event.target.value))} /><span>{zoom}%</span><button title="Zoom in" onClick={() => setZoom((value) => Math.min(250, value + 10))}><ZoomIn size={16} /></button><i /><button title="Fit to screen" onClick={() => setZoom(100)}><span className="fit-icon">□</span></button></div>{template?.pages && template.pages.length > 1 && <div className="page-switch"><button title="Previous page" disabled={previewPage <= 1} onClick={() => setPreviewPage((page) => Math.max(1, page - 1))}><ChevronLeft size={14} /></button><span>{previewPage} / {template.pages.length}</span><button title="Next page" disabled={previewPage >= template.pages.length} onClick={() => setPreviewPage((page) => Math.min(template.pages!.length, page + 1))}><ChevronRight size={14} /></button></div>}<div className="canvas-actions"><button className={showOriginal ? 'compare-button enabled' : 'compare-button'} disabled={template?.kind === 'AI'} onMouseDown={() => setShowOriginal(true)} onMouseUp={() => setShowOriginal(false)} onMouseLeave={() => setShowOriginal(false)} onKeyDown={(event) => { if (event.key === ' ' || event.key === 'Enter') setShowOriginal(true) }} onKeyUp={() => setShowOriginal(false)} onBlur={() => setShowOriginal(false)}><ArrowLeftRight size={14} /> Hold to compare</button><label className="resolution-picker" title="PNG/PDF export size"><span>Export</span><select aria-label="Export resolution" value={exportScale} onChange={(event) => setExportScale(Number(event.target.value))}><option value={2}>2×</option><option value={4}>4×</option></select></label><button className="export-menu" disabled={exporting} onClick={() => void exportFile('PNG')}><ArrowDownToLine size={15} /> {exporting ? 'Exporting…' : 'Export'} <ChevronDown size={13} /></button></div></div>
             <div className="guide-controls" aria-label="Layout guides">
               <label><input type="checkbox" checked={showGridGuides} onChange={(event) => setShowGridGuides(event.target.checked)} /> Grid</label>
               <label><input type="checkbox" checked={showSafeArea} onChange={(event) => setShowSafeArea(event.target.checked)} /> Safe area</label>
               {showSafeArea && <label className="safe-area-range">Inset <span>{safeAreaInset}%</span><input aria-label="Safe area inset" type="range" min="2" max="15" value={safeAreaInset} onChange={(event) => setSafeAreaInset(Number(event.target.value))} /></label>}
               <span>Guides are preview-only</span>
             </div>
-            <div className="template-drop" onClick={() => fileInput.current?.click()}><div className="drop-icon"><FilePlus2 size={17} /></div><div><strong>{template ? template.name : 'Drop your own template'}</strong><span>{template ? template.kind === 'AI' ? 'PDF-compatible preview · text edits are applied in Illustrator' : 'Click to replace template · SVG objects are editable' : 'SVG is editable here · AI/PDF retained as source assets'}</span></div><button className="browse-button">Browse files <ChevronRight size={14} /></button></div>
+            <div className="template-drop" onClick={() => fileInput.current?.click()}><div className="drop-icon"><FilePlus2 size={17} /></div><div><strong>{template ? template.name : 'Drop your own template'}</strong><span>{template ? template.kind === 'AI' ? 'PDF-compatible preview · text edits are applied in Illustrator' : 'Click to replace template · SVG objects are editable' : 'SVG is editable here · AI/PDF retained as source assets'}</span></div><button type="button" className="browse-button" onClick={(event) => { event.stopPropagation(); fileInput.current?.click() }}>Browse files <ChevronRight size={14} /></button></div>
             {template?.kind !== 'SVG' && template && <div className="ai-notice"><ShieldCheck size={17} /><span><strong>Original artwork is shown above.</strong> Text edits update the live preview and PNG/PDF exports. To change the native Illustrator text objects, export the JSX bridge, run it in Illustrator, confirm each detected source text, then save the edited .AI copy. Photo relinking requires a placed image named PHOTO in Illustrator.</span></div>}
           </section>
         </div>
@@ -1840,19 +2061,31 @@ if (doc && source) {
           <button type="button" className="button-secondary" disabled={printingSheet} onClick={() => void printAllCards()}><FileImage size={14} /> Print {employees.length} cards</button>
         </div>
 
-        <section className="bottom-row"><div className="roster-panel"><div className="panel-heading"><div><h2>Roster preview</h2><span>{employees.length} employees · ready to export</span></div><div className="roster-actions"><div className="search-box"><Search size={14} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search people" /></div><button className="button-secondary compact" onClick={() => csvInput.current?.click()}><Plus size={14} /> Add people</button></div></div><div className="roster-table-wrap"><table><thead><tr><th>EMPLOYEE</th><th>POSITION</th><th>ID</th><th>PHONE</th><th>STATUS</th><th /></tr></thead><tbody>{employees.filter((person) => `${person.FULL_NAME} ${person.EMPLOYEE_ID}`.toLowerCase().includes(search.toLowerCase())).map((person, index) => <tr key={`${person.EMPLOYEE_ID}-${index}`} onClick={() => selectEmployee(person)}><td><span className="table-person"><span className="table-avatar">{person.FULL_NAME.split(' ').map((word) => word[0]).slice(-2).join('')}</span><strong>{person.FULL_NAME || 'Unnamed employee'}</strong></span></td><td>{person.POSITION || '—'}</td><td className="mono-cell">{person.EMPLOYEE_ID || '—'}</td><td>{person.PHONE_NUMBER || '—'}</td><td><span className="ready-pill"><Check size={12} /> Ready</span></td><td><button className="table-delete" title="Remove employee" onClick={(event) => { event.stopPropagation(); setEmployees((items) => items.filter((_, i) => i !== index)) }}><Trash2 size={14} /></button></td></tr>)}</tbody></table></div><button className="roster-import" onClick={() => csvInput.current?.click()}><Plus size={14} /> Import another roster</button></div>
+        <section className="bottom-row"><div className="roster-panel"><div className="panel-heading"><div><h2>Roster preview</h2><span>{employees.length} employees · ready to export</span></div><div className="roster-actions"><div className="search-box"><Search size={14} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search people" /></div><button className="button-secondary compact" onClick={() => csvInput.current?.click()}><Plus size={14} /> Add people</button></div></div><div className="roster-table-wrap"><table><thead><tr><th>EMPLOYEE</th><th>POSITION</th><th>ID</th><th>PHONE</th><th>STATUS</th><th /></tr></thead><tbody>{employees.map((person, index) => ({ person, index })).filter(({ person }) => `${person.FULL_NAME} ${person.EMPLOYEE_ID}`.toLowerCase().includes(search.toLowerCase())).map(({ person, index }) => <tr key={`${person.EMPLOYEE_ID}-${index}`} onClick={() => { selectEmployee(person); setActiveNav('Employee editor') }}><td><span className="table-person"><span className="table-avatar">{person.FULL_NAME.split(' ').map((word) => word[0]).slice(-2).join('')}</span><strong>{person.FULL_NAME || 'Unnamed employee'}</strong></span></td><td>{person.POSITION || '—'}</td><td className="mono-cell">{person.EMPLOYEE_ID || '—'}</td><td>{person.PHONE_NUMBER || '—'}</td><td><span className="ready-pill"><Check size={12} /> Ready</span></td><td><button className="table-delete" title="Remove employee" aria-label={`Remove ${person.FULL_NAME || person.EMPLOYEE_ID}`} onClick={(event) => { event.stopPropagation(); void deleteEmployee(person) }}><Trash2 size={14} /></button></td></tr>)}</tbody></table></div><button className="roster-import" onClick={() => csvInput.current?.click()}><Plus size={14} /> Import another roster</button></div>
           <aside className="export-panel"><div className="export-panel-heading"><div className="export-orbit"><ArrowDownToLine size={18} /></div><div><h3>Ready to print</h3><span>Choose an output format</span></div></div><div className="format-list">{[{ format: 'AI', title: 'Adobe Illustrator', sub: 'Downloads .jsx; run in Illustrator to save .ai', icon: FileText, tag: 'JSX' }, { format: 'PDF', title: 'Print-ready PDF', sub: template?.kind === 'AI' ? 'Current preview page' : 'Print-sized PDF', icon: FileText }, { format: 'PNG', title: 'High-res PNG', sub: template?.kind === 'AI' ? 'Current preview page' : `${exportScale}× resolution`, icon: FileImage }, { format: 'SVG', title: 'Scalable vector', sub: 'Best for digital use', icon: Activity }].map(({ format, title, sub, icon: Icon, tag }) => <button className="format-option" key={format} disabled={(format === 'SVG' && (template?.kind === 'AI' || template?.kind === 'PDF')) || exporting} onClick={() => void exportFile(format)}><span className="format-icon"><Icon size={16} /></span><span className="format-copy"><strong>{title}</strong><small>{sub}</small></span>{tag && <span className="format-tag">{tag}</span>}<ChevronRight size={14} /></button>)}</div><button className="bulk-export" onClick={() => void exportFile('ZIP')}><FileArchive size={16} /> {template?.kind === 'AI' ? `Export ${employees.length} JSX bridges as ZIP` : `Export all ${employees.length} as ZIP`} <ArrowDownToLine size={15} /></button><div className="export-footnote"><ShieldCheck size={13} /> Files processed locally in your browser</div></aside>
           <aside className="history-panel"><div className="history-heading"><h3>Recent exports</h3><button title="View export history" onClick={() => setActiveNav('Export history')}><History size={15} /></button></div>{history.length ? history.slice(0, 5).map((entry, index) => <div className="history-item" key={`${entry}-${index}`}><span className="history-file"><FileText size={14} /></span><span>{entry}</span></div>) : <div className="history-empty"><History size={19} /><span>Your exports will appear here</span></div>}<button className="history-link" onClick={() => setActiveNav('Export history')}>View export history <ChevronRight size={13} /></button></aside>
         </section>
         <footer className="page-footer"><span><Activity size={13} /> FIELDNOTES STUDIO <span className="footer-sep">/</span> DESIGNED FOR PEOPLE OPS</span><span>v1.0.0 <span className="footer-sep">·</span> <button onClick={() => setNotice('Files are processed in the browser first. Stored templates can be removed from Template management.')}>Privacy & security</button></span></footer>
+        </>
+        ) : renderNavigationPage()}
       </main>
       <div className="print-sheet" style={{ '--print-columns': String(printColumns) } as CardStyleVariables} aria-hidden={!printingSheet}>
         {printSheetUrls.map((url, index) => <div className="print-sheet-card" key={`${url}-${index}`} style={{ aspectRatio: template ? `${template.width}/${template.height}` : '1050/600' }}><img src={url} alt={`Employee card ${index + 1}`} /></div>)}
+      </div>
+      <div className="card-print-pages" aria-hidden={!printingCardSides}>
+        {cardPrintUrls.map((url, index) => <div className="card-print-page" key={`${url}-${index}`}><img src={url} alt={`Employee card side ${index + 1}`} /></div>)}
       </div>
       <input ref={fileInput} className="hidden-input" type="file" accept=".svg,.pdf,.ai,image/svg+xml,application/pdf" onChange={(event) => { const file = event.target.files?.[0]; if (file) void saveTemplate(file); event.target.value = '' }} />
       <input ref={photoInput} className="hidden-input" type="file" accept="image/jpeg,image/png" onChange={importPhoto} />
       <input ref={bulkPhotoInput} className="hidden-input" type="file" multiple accept="image/jpeg,image/png" onChange={(event) => void importBulkPhotos(event)} />
       <input ref={csvInput} className="hidden-input" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => void importRoster(event)} />
+      {openPanel && <div className="dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpenPanel(null) }}><section className="action-dialog" role="dialog" aria-modal="true" aria-labelledby="action-dialog-title">
+        <div className="action-dialog-heading"><h2 id="action-dialog-title">{openPanel === 'help' ? 'Help & shortcuts' : openPanel === 'notifications' ? 'Notifications' : openPanel === 'employee-options' ? 'Employee options' : 'Preview options'}</h2><button className="icon-button" aria-label="Close dialog" onClick={() => setOpenPanel(null)}><X size={18} /></button></div>
+        {openPanel === 'help' && <div className="dialog-content"><p>Edit employee details on the left and review the live card preview on the right.</p><ul><li><kbd>Ctrl</kbd> + <kbd>Z</kbd> undo an edit</li><li><kbd>Ctrl</kbd> + <kbd>Y</kbd> redo an edit</li><li><kbd>Ctrl</kbd> + <kbd>P</kbd> print the current preview</li></ul><button className="button-secondary" onClick={() => { setOpenPanel(null); setActiveNav('Upload template'); fileInput.current?.click() }}>Upload a template</button></div>}
+        {openPanel === 'notifications' && <div className="dialog-content">{exportRecords.length ? <><p>Latest saved export activity:</p>{exportRecords.slice(0, 5).map((record) => <div className="notification-row" key={record.id}><Check size={15} /><span><strong>{record.employee} · {record.format}</strong><small>{new Date(record.createdAt).toLocaleString()}</small></span></div>)}</> : <div className="workspace-empty"><Bell size={22} /><strong>You are all caught up</strong><span>New exports and workspace notices will appear here.</span></div>}</div>}
+        {openPanel === 'employee-options' && <div className="dialog-content dialog-actions"><p>Actions for {employee.FULL_NAME || 'this employee'}.</p><button onClick={() => { const copy = { ...employee, EMPLOYEE_ID: `${employee.EMPLOYEE_ID || 'EMP'}-COPY-${Date.now().toString().slice(-4)}` }; setEmployees((current) => [...current, copy]); selectEmployee(copy); setOpenPanel(null); setNotice('Employee duplicated.') }}><Copy size={15} /> Duplicate employee</button><button onClick={() => { setEmployee({ ...initialEmployee, PHOTO: '' }); setSourcePhoto(''); setPhotoZoom(1); setPhotoOffset({ x: 0, y: 0 }); setPhotoAdjustments(defaultPhotoAdjustments); setOpenPanel(null); setNotice('Editor fields reset. Save changes to update the roster.') }}><RotateCcw size={15} /> Reset editor fields</button></div>}
+        {openPanel === 'preview-options' && <div className="dialog-content dialog-actions"><button onClick={() => { setZoom(100); setOpenPanel(null) }}><ZoomIn size={15} /> Fit preview to screen (100%)</button><label><span>Show grid guides</span><input type="checkbox" checked={showGridGuides} onChange={(event) => setShowGridGuides(event.target.checked)} /></label><label><span>Show safe area</span><input type="checkbox" checked={showSafeArea} onChange={(event) => setShowSafeArea(event.target.checked)} /></label>{showSafeArea && <label><span>Safe-area inset: {safeAreaInset}%</span><input type="range" min="2" max="15" value={safeAreaInset} onChange={(event) => setSafeAreaInset(Number(event.target.value))} /></label>}<button onClick={() => { setShowOriginal(false); setOpenPanel(null) }}><ArrowLeftRight size={15} /> Show edited preview</button></div>}
+      </section></div>}
       {notice && <div className="toast"><Check size={16} />{notice}<button onClick={() => setNotice('')} title="Dismiss"><X size={15} /></button></div>}
     </div>
   )

@@ -7,6 +7,17 @@ import multer from 'multer'
 type TemplateRecord = { id: string; name: string; file: string; size: number; createdAt: string }
 type ExportRecord = { id: string; employee: string; format: string; createdAt: string }
 type Store = { templates: TemplateRecord[]; employees: Record<string, unknown>[]; exports: ExportRecord[] }
+type EmployeeRecord = { PHOTO: string; FULL_NAME: string; POSITION: string; EMPLOYEE_ID: string; PHONE_NUMBER: string }
+
+function isEmployeeRecord(value: unknown): value is EmployeeRecord {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const employee = value as Record<string, unknown>
+  const fields = ['FULL_NAME', 'POSITION', 'EMPLOYEE_ID', 'PHONE_NUMBER']
+  return fields.every((field) => typeof employee[field] === 'string')
+    && typeof employee.PHOTO === 'string'
+    && employee.PHOTO.length <= 14 * 1024 * 1024
+    && (!employee.PHOTO || /^data:image\/(png|jpeg);base64,/i.test(employee.PHOTO))
+}
 
 const app = express()
 const port = Number(process.env.PORT || 3001)
@@ -23,10 +34,20 @@ try {
   if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
 }
 
+let persistQueue = Promise.resolve()
 async function persist() {
-  const temporary = `${storePath}.tmp`
-  await fs.writeFile(temporary, JSON.stringify(store, null, 2), { mode: 0o600 })
-  await fs.rename(temporary, storePath)
+  const snapshot = JSON.stringify(store, null, 2)
+  const save = persistQueue.then(async () => {
+    const temporary = `${storePath}.${crypto.randomUUID()}.tmp`
+    try {
+      await fs.writeFile(temporary, snapshot, { mode: 0o600 })
+      await fs.rename(temporary, storePath)
+    } finally {
+      await fs.rm(temporary, { force: true })
+    }
+  })
+  persistQueue = save.catch(() => {})
+  return save
 }
 
 const upload = multer({
@@ -74,16 +95,25 @@ app.delete('/api/templates/:id', async (request, response, next) => {
 })
 app.post('/api/employees', async (request, response, next) => {
   try {
-    const employee = request.body as Record<string, unknown>
-    const fields = ['FULL_NAME', 'POSITION', 'EMPLOYEE_ID', 'PHONE_NUMBER']
-    if (!employee || fields.some((field) => typeof employee[field] !== 'string')) return response.status(400).json({ error: 'Employee fields must be strings.' })
-    if (typeof employee.PHOTO !== 'string' || employee.PHOTO.length > 14 * 1024 * 1024 || (employee.PHOTO && !/^data:image\/(png|jpeg);base64,/i.test(employee.PHOTO))) return response.status(400).json({ error: 'Photo must be a PNG/JPEG data URL under 10 MB.' })
-    const id = String(employee.EMPLOYEE_ID || '')
-    const index = store.employees.findIndex((item) => item.EMPLOYEE_ID === id)
+    const employee: unknown = request.body
+    if (!isEmployeeRecord(employee)) return response.status(400).json({ error: 'Employee fields and photo are invalid.' })
+    const id = employee.EMPLOYEE_ID
+    const index = id ? store.employees.findIndex((item) => item.EMPLOYEE_ID === id) : -1
     if (index >= 0) store.employees[index] = employee
     else store.employees.unshift(employee)
     await persist()
     response.status(201).json({ saved: true })
+  } catch (error) { next(error) }
+})
+app.post('/api/employees/bulk', async (request, response, next) => {
+  try {
+    const employees: unknown = request.body
+    if (!Array.isArray(employees)) return response.status(400).json({ error: 'Employee roster must be an array.' })
+    const roster = employees.filter(isEmployeeRecord)
+    if (roster.length !== employees.length) return response.status(400).json({ error: 'Employee roster contains invalid records.' })
+    store.employees = roster
+    await persist()
+    response.status(201).json({ saved: employees.length })
   } catch (error) { next(error) }
 })
 app.get('/api/employees', (_request, response) => response.json(store.employees))
